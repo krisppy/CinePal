@@ -1,0 +1,17 @@
+schema_version = "1.0.0"
+
+id = "cinepal_bridge"
+version = "0.1.0"
+name = "CinePal Bridge"
+tagline = "1-click Cinema 4D MoGraph-to-Blender bridge over localhost TCP with in-place Alembic reload and material preservation"
+maintainer = "Kris Pruekvimolphan"
+type = "add-on"
+
+blender_version_min = "4.2.0"
+
+license = [
+  "SPDX:GPL-3.0-or-later",
+]
+
+[permissions]
+network = "Listens on localhost TCP port 127.0.0.1:19895 for Cinema 4D CinePal exports"

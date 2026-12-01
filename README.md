@@ -1,0 +1,81 @@
+# CinePal
+
+![CinePal Banner](assets/cinepal-banner.png)
+
+**AI Co-Pilot & 1-Click MoGraph Bridge for Cinema 4D → Blender**
+
+CinePal is a free, open-source, zero-dependency plugin suite that pairs a dockable **AI Assistant inside Cinema 4D (2024–2027)** with a live **1-Click C4D → Blender Bridge** over localhost TCP (`127.0.0.1:19895`).
+
+No external `pip` installs, no local GPU VRAM overhead, and no monthly plugin subscription — bring your own API key or reuse your existing **Antigravity (`agy`)**, **Claude Code (`claude`)**, or **OpenAI Codex (`codex`)** CLI subscription.
+
+---
+
+## Features
+
+### Part 1 — CinePal AI Assistant (`cinepal_c4d`)
+- **BlendPal-Style Multi-Model Routing:** Configure separate **Chat**, **Vision**, and **Script / Code** models per provider (or leave overrides blank to fall back to Chat).
+  - General Q&A & Idea Roller → **Chat Model**
+  - Attached Viewport Screenshots → **Vision Model** (one-shot auto-untick)
+  - Python / MoGraph Script Generation & **Ask AI to Fix** → **Script / Code Model**
+- **Broad Provider Support:** OpenRouter, OpenAI, Anthropic, Google Gemini, DeepSeek, Ollama (Local), Custom OpenAI-Compatible endpoints, plus Subscription CLIs (**Antigravity `agy`**, **Claude Code**, **OpenAI Codex**).
+- **Live Quota & Balance Meters:** Real-time OpenRouter credit balance and Antigravity dual 5-hour / Weekly quota bars (`Gem` + `3P`) right inside the docked panel and Settings.
+- **MoGraph Idea Roller:** Generate 3 clickable starter prompts across 6 categories (`Any MoGraph`, `Cloner & Fields`, `Product Reveal`, `Abstract Loop`, `Text & Logo`, `Dynamics & Collisions`), with optional targeting of your currently selected C4D objects.
+- **Scene Context & Viewport Vision:** Sends active Object Manager hierarchy, MoGraph Cloners/Effectors/Fields, active camera, and an optional `1024×576` hardware viewport snapshot.
+- **Undoable Python Runner & Inline Code Cards:** Fenced `python` blocks render inside dark editor cards with per-block **Run** and **Copy** buttons. Scripts execute inside a single `Ctrl+Z` undo step; if an error occurs, click **Ask AI to Fix** to send the exact traceback back to your Script model.
+- **Polished HiDPI Chat UI:** Crisp `GeClipMap` font sizing (`14 pt` / `15 pt` / `17 pt` + `Default`), per-card `CINEPAL • Role · Model` badges, direct click-and-drag text selection (`Ctrl+C` / right-click copy), `Ctrl+Enter` send, and hot-reload support via **Extensions → Reload Python Plugins**.
+
+### Part 2 — C4D → Blender MoGraph Bridge (`cinepal_bridge`)
+- **1-Click Localhost Transfer (`127.0.0.1:19895`):** Export **Alembic (`.abc`)** (default for animated MoGraph) or **USD (`.usdc`)** directly from Cinema 4D into Blender (`CinePal_Import` collection).
+- **Automatic Unit & Timeline Sync:** Converts Cinema 4D `cm` → Blender `m` (`0.01` scale) and syncs FPS and frame range automatically.
+- **In-Place Reload & Material Preservation:** Re-sending the same topology reloads the Alembic `CacheFile` in place without disturbing your Blender shaders, lighting, or modifiers. When Cloner counts or topology change, use **Re-import (Keep Mats)** to swap geometry while preserving assigned Blender materials.
+
+---
+
+## Installation
+
+### 1. Cinema 4D Plugin (`cinepal_c4d`)
+1. Download `cinepal-c4d-v0.1.0.zip` from the [Releases](https://github.com/krisppy/CinePal/releases) page (or clone this repo) and extract the `cinepal_c4d` folder.
+2. Open **Cinema 4D (2024–2027)** and go to **Edit → Preferences → Plugins → Search Paths**.
+3. Click **Add Folder...** and select the `cinepal_c4d` folder, then restart Cinema 4D.
+4. Open **Extensions → CinePal**, dock the panel in your layout, click **Settings...**, and configure your provider/models.
+
+> **Note:** CinePal currently uses Maxon's local development Plugin ID (`1000001`). After editing plugin files, use **Extensions → Reload Python Plugins** to hot-reload without restarting Cinema 4D.
+
+### 2. Blender Receiver Extension (`cinepal_bridge`)
+1. Download `cinepal-bridge-v0.1.0.zip` from the [Releases](https://github.com/krisppy/CinePal/releases) page.
+2. Open **Blender 4.2 LTS – 5.3+**.
+3. Go to **Edit → Preferences → Get Extensions → ▾ (top-right menu) → Install from Disk...** and select `cinepal-bridge-v0.1.0.zip`.
+4. Press **N** in the 3D Viewport, open the **CinePal** tab, and click **Start** to activate the localhost TCP listener (`127.0.0.1:19895`).
+
+---
+
+## Repository Structure
+
+```text
+CinePal/
+├── assets/
+│   └── cinepal-banner.png          # Project hero banner
+├── cinepal_c4d/                    # Cinema 4D plugin (add folder to C4D Plugin Search Paths)
+│   ├── cinepal.pyp                 # CommandData entry point & hot-reload handler
+│   └── modules/
+│       ├── api_client.py           # Zero-dependency cloud API + CLI client
+│       ├── bridge_sender.py        # Native Alembic / USD exporter + TCP sender
+│       ├── config.py               # Persistent JSON settings + multi-model routing
+│       ├── context_c4d.py          # Scene/MoGraph context & viewport PNG capture
+│       ├── executor.py             # Undoable Python runner + traceback capture
+│       ├── prompts.py              # C4D 2027 system prompt + MoGraph Idea Roller
+│       └── ui_dialog.py            # Dockable GeDialog, ChatViewArea & Settings UI
+└── cinepal_bridge_blender/         # Blender 4.2–5.3+ receiver extension
+    └── cinepal_bridge/
+        ├── blender_manifest.toml
+        ├── __init__.py
+        ├── importer.py
+        ├── server.py
+        └── ui.py
+```
+
+---
+
+## License
+
+Released under the **GNU General Public License v3.0 (GPL-3.0-or-later)**. See [LICENSE](LICENSE) for details.

@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+*$py.class
+*.bak
+_old_*
+.DS_Store
+Thumbs.db
+*.c4d
+*.blend
+*.blend1
+*.abc
+*.usdc
+cinepal_config.json
