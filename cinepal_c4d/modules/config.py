@@ -23,46 +23,66 @@ PROVIDERS = [
     ("CUSTOM", "Custom OpenAI-Compatible"),
 ]
 
+IMAGE_PROVIDERS = [
+    ("SAME", "Same as Main Provider"),
+    ("ANTIGRAVITY_CLI", "Antigravity CLI (Subscription)"),
+    ("CODEX_CLI", "OpenAI Codex CLI (Subscription)"),
+    ("OPENROUTER", "OpenRouter"),
+    ("OPENAI", "OpenAI"),
+    ("GEMINI", "Google Gemini"),
+    ("CUSTOM", "Custom OpenAI-Compatible"),
+]
+
 PROVIDER_DEFAULTS = {
     "OPENROUTER": {
         "base_url": "https://openrouter.ai/api/v1",
         "model": "anthropic/claude-sonnet-4",
+        "image_model": "google/gemini-2.5-flash-image-preview",
     },
     "OPENAI": {
         "base_url": "https://api.openai.com/v1",
         "model": "gpt-4.1",
+        "image_model": "gpt-image-1",
     },
     "ANTHROPIC": {
         "base_url": "https://api.anthropic.com/v1",
         "model": "claude-sonnet-4-20250514",
+        "image_model": "",
     },
     "GEMINI": {
         "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
         "model": "gemini-2.5-flash",
+        "image_model": "gemini-2.5-flash-image",
     },
     "DEEPSEEK": {
         "base_url": "https://api.deepseek.com/v1",
         "model": "deepseek-chat",
+        "image_model": "",
     },
     "OLLAMA": {
         "base_url": "http://localhost:11434/v1",
         "model": "qwen2.5-coder:7b",
+        "image_model": "",
     },
     "CLAUDE_CLI": {
         "base_url": "",
         "model": "sonnet",
+        "image_model": "",
     },
     "CODEX_CLI": {
         "base_url": "",
         "model": "gpt-5-codex",
+        "image_model": "codex-image-generator",
     },
     "ANTIGRAVITY_CLI": {
         "base_url": "",
         "model": "gemini-4-neon-medium",
+        "image_model": "antigravity-image-generator",
     },
     "CUSTOM": {
         "base_url": "http://localhost:8000/v1",
         "model": "",
+        "image_model": "",
     },
 }
 
@@ -76,6 +96,7 @@ def default_config():
     """Build a fresh default CinePal configuration dictionary."""
     return {
         "provider": "OPENROUTER",
+        "image_provider": "SAME",      # "SAME" or dedicated provider key (e.g. "OPENROUTER", "OPENAI", "GEMINI")
         "providers": {
             key: {
                 "api_key": "",
@@ -84,6 +105,7 @@ def default_config():
                 "chat_model": val["model"],     # general chat & MoGraph Idea Roller
                 "vision_model": "",             # blank = fall back to chat_model
                 "code_model": "",               # blank = fall back to chat_model
+                "image_model": val.get("image_model", ""),  # AI texture / material image gen
             }
             for key, val in PROVIDER_DEFAULTS.items()
         },
@@ -140,7 +162,7 @@ def load_config(path=None):
                 saved_prov = raw_providers.get(prov_key)
                 if isinstance(saved_prov, dict):
                     merged = copy.deepcopy(prov_defaults)
-                    for field in ("api_key", "base_url", "model", "chat_model", "vision_model", "code_model"):
+                    for field in ("api_key", "base_url", "model", "chat_model", "vision_model", "code_model", "image_model"):
                         if field in saved_prov and saved_prov[field] is not None:
                             merged[field] = str(saved_prov[field])
                     # Migrate legacy single-model configs cleanly
@@ -168,18 +190,23 @@ def save_config(cfg, path=None):
 
 
 def get_provider_models(cfg, provider=None):
-    """Return dict {'chat': str, 'vision': str, 'code': str} for a provider (empty string = use chat)."""
+    """Return dict {'chat': str, 'vision': str, 'code': str, 'image': str} for a provider."""
     prov = str(provider or cfg.get("provider") or "OPENROUTER").upper()
     providers = cfg.get("providers") or {}
     entry = providers.get(prov) or PROVIDER_DEFAULTS.get(prov) or {}
-    defaults = PROVIDER_DEFAULTS.get(prov, {"base_url": "", "model": ""})
+    defaults = PROVIDER_DEFAULTS.get(prov, {"base_url": "", "model": "", "image_model": ""})
     chat_m = str(entry.get("chat_model") or entry.get("model") or defaults.get("model") or "").strip()
     vision_m = str(entry.get("vision_model") or "").strip()
     code_m = str(entry.get("code_model") or "").strip()
+    if "image_model" in entry and entry.get("image_model") is not None:
+        image_m = str(entry.get("image_model") or "").strip()
+    else:
+        image_m = str(defaults.get("image_model") or "").strip()
     return {
         "chat": chat_m,
         "vision": vision_m,
         "code": code_m,
+        "image": image_m,
     }
 
 
@@ -195,11 +222,28 @@ def get_active_provider_settings(cfg):
     return provider, base_url, api_key, models["chat"]
 
 
+def get_image_provider_settings(cfg):
+    """Return (provider, base_url, api_key, image_model) honoring dedicated `image_provider` override."""
+    main_prov = str(cfg.get("provider") or "OPENROUTER").upper()
+    img_prov = str(cfg.get("image_provider") or "SAME").upper()
+    eff_prov = main_prov if (img_prov == "SAME" or img_prov not in PROVIDER_DEFAULTS) else img_prov
+    providers = cfg.get("providers") or {}
+    entry = providers.get(eff_prov) or PROVIDER_DEFAULTS.get(eff_prov) or {}
+    defaults = PROVIDER_DEFAULTS.get(eff_prov, {"base_url": "", "model": "", "image_model": ""})
+    base_url = str(entry.get("base_url") if entry.get("base_url") is not None else defaults["base_url"])
+    api_key = str(entry.get("api_key") or "")
+    models = get_provider_models(cfg, eff_prov)
+    return eff_prov, base_url, api_key, models["image"]
+
+
 def get_model_for_task(cfg, task="chat"):
-    """Resolve (provider, base_url, api_key, model, role_label) for 'chat', 'vision', or 'code'."""
+    """Resolve (provider, base_url, api_key, model, role_label) for 'chat', 'vision', 'code', or 'image'."""
+    t = str(task or "chat").lower()
+    if t == "image":
+        img_prov, img_url, img_key, img_model = get_image_provider_settings(cfg)
+        return img_prov, img_url, img_key, img_model, "Image"
     provider, base_url, api_key, chat_m = get_active_provider_settings(cfg)
     models = get_provider_models(cfg, provider)
-    t = str(task or "chat").lower()
     if t == "vision":
         return provider, base_url, api_key, (models["vision"] or chat_m), "Vision"
     if t in ("code", "script"):

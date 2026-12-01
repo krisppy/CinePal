@@ -23,6 +23,7 @@ from . import bridge_sender
 from . import config
 from . import context_c4d
 from . import executor
+from . import materials_c4d
 from . import prompts
 
 # ---------------------------------------------------------------------------
@@ -51,6 +52,7 @@ ID_GRP_CONTEXT = 1030
 ID_CHK_SCENE_CTX = 1031
 ID_CHK_VIEWPORT = 1032
 ID_BTN_ROLL_IDEAS = 1033
+ID_BTN_AI_MATERIAL = 1034
 
 ID_TXT_PROMPT = 1040
 ID_GRP_PROMPT_BTNS = 1041
@@ -120,6 +122,12 @@ ID_SET_VISION_PICKER = 2033
 ID_SET_MODEL_CODE_GRP = 2034
 ID_SET_CODE_MODEL = 2035
 ID_SET_CODE_PICKER = 2036
+ID_SET_MODEL_IMAGE_GRP = 2037
+ID_SET_IMAGE_MODEL = 2038
+ID_SET_IMAGE_PICKER = 2039
+ID_SET_IMAGE_PROVIDER = 2040
+ID_SET_IMAGE_API_KEY = 2041
+ID_SET_IMAGE_FETCH_BTN = 2042
 
 ID_SET_BRIDGE_HOST = 2020
 ID_SET_BRIDGE_PORT = 2021
@@ -144,6 +152,29 @@ ID_IDEA_CARD_BASE = 4100   # + i*10
 ID_IDEA_TITLE_BASE = 4101  # + i*10
 ID_IDEA_USE_BASE = 4102    # + i*10
 ID_IDEA_DESC_BASE = 4103   # + i*10
+
+# ---------------------------------------------------------------------------
+# Gadget IDs — AI Image / Material Generator Modal Dialog
+# ---------------------------------------------------------------------------
+ID_MAT_ROOT = 5000
+ID_MAT_HEADER = 5001
+ID_MAT_PROMPT = 5002
+ID_MAT_NAME = 5003
+ID_MAT_ASPECT = 5004
+ID_MAT_FINISH = 5005
+ID_MAT_PROJECTION = 5006
+ID_MAT_TILES = 5007
+ID_MAT_CHK_SEAMLESS = 5008
+ID_MAT_CHK_BUMP = 5009
+ID_MAT_CHK_ASSIGN = 5010
+ID_MAT_CHK_AUTOCREATE = 5011
+ID_MAT_PREVIEW = 5012
+ID_MAT_STATUS = 5013
+ID_MAT_PATH = 5014
+ID_MAT_BTN_GEN = 5015
+ID_MAT_BTN_STOP = 5016
+ID_MAT_BTN_APPLY = 5017
+ID_MAT_BTN_CLOSE = 5018
 
 
 # ---------------------------------------------------------------------------
@@ -681,6 +712,344 @@ class MoGraphIdeasDialog(c4d.gui.GeDialog):
                     self.selected_prompt = self._ideas[idx]["prompt"]
                     self.Close()
                 return True
+        return True
+
+
+class TexturePreviewArea(c4d.gui.GeUserArea):
+    """Aspect-preserving live preview area for AI-generated textures."""
+
+    def __init__(self, min_w=300, min_h=220):
+        super().__init__()
+        self._min_w = min_w
+        self._min_h = min_h
+        self._bmp = None
+        self._placeholder = "Generated texture preview will appear here"
+
+    def set_image_path(self, filepath):
+        self._bmp = None
+        if filepath and os.path.isfile(filepath):
+            try:
+                bmp = c4d.bitmaps.BaseBitmap()
+                res, _is_movie = bmp.InitWith(filepath)
+                if res == c4d.IMAGERESULT_OK and bmp.GetBw() > 0 and bmp.GetBh() > 0:
+                    self._bmp = bmp
+            except Exception:
+                self._bmp = None
+        self.Redraw()
+
+    def set_placeholder(self, text):
+        self._bmp = None
+        self._placeholder = str(text or "")
+        self.Redraw()
+
+    def GetMinSize(self):
+        return self._min_w, self._min_h
+
+    def DrawMsg(self, x1, y1, x2, y2, msg):
+        self.OffScreenOn()
+        w = max(self.GetWidth(), 40)
+        h = max(self.GetHeight(), 40)
+        self.DrawSetPen(c4d.Vector(0.11, 0.11, 0.12))
+        self.DrawRectangle(0, 0, w, h)
+        self.DrawSetPen(c4d.Vector(0.24, 0.25, 0.28))
+        self.DrawLine(0, 0, w - 1, 0)
+        self.DrawLine(w - 1, 0, w - 1, h - 1)
+        self.DrawLine(w - 1, h - 1, 0, h - 1)
+        self.DrawLine(0, h - 1, 0, 0)
+
+        if self._bmp is not None:
+            bw = max(1, self._bmp.GetBw())
+            bh = max(1, self._bmp.GetBh())
+            avail_w = max(16, w - 12)
+            avail_h = max(16, h - 12)
+            scale = min(avail_w / float(bw), avail_h / float(bh))
+            dw = max(1, int(round(bw * scale)))
+            dh = max(1, int(round(bh * scale)))
+            dx = (w - dw) // 2
+            dy = (h - dh) // 2
+            self.DrawBitmap(self._bmp, dx, dy, dw, dh, 0, 0, bw, bh, c4d.BMP_NORMAL)
+            return
+
+        try:
+            self.DrawSetFont(c4d.FONT_DEFAULT)
+        except Exception:
+            pass
+        self.DrawSetTextCol(c4d.Vector(0.62, 0.65, 0.70), c4d.COLOR_TRANS)
+        tw = self.DrawGetTextWidth(self._placeholder)
+        th = self.DrawGetFontHeight()
+        self.DrawText(self._placeholder, max(8, (w - tw) // 2), max(8, (h - th) // 2))
+
+
+class ImageMaterialDialog(c4d.gui.GeDialog):
+    """Modal AI Texture & Native Cinema 4D Material Generator."""
+
+    def __init__(self, cfg, seed_text="", selected_objects=None):
+        super().__init__()
+        self.cfg = cfg
+        self._seed_text = (seed_text or "").strip()
+        self._selected_objects = list(selected_objects or [])
+        self._preview = TexturePreviewArea(min_w=320, min_h=220)
+        self._generating = False
+        self._cancel_event = threading.Event()
+        self._q = queue.Queue()
+        self._last_image_path = ""
+        self._last_prompt_used = ""
+        self.did_generate = False
+        self.created_summary = ""
+
+    def CreateLayout(self):
+        self.SetTitle("CinePal — AI Material & Texture Generator")
+        wrap_style = getattr(c4d, "DR_MULTILINE_WORDWRAP", 0)
+
+        if self.GroupBegin(ID_MAT_ROOT, c4d.BFH_SCALEFIT | c4d.BFV_SCALEFIT, cols=1, rows=0):
+            self.GroupBorderSpace(10, 10, 10, 10)
+
+            self.AddStaticText(ID_MAT_HEADER, c4d.BFH_SCALEFIT, name="Provider | Image Model")
+
+            self.AddStaticText(0, c4d.BFH_LEFT, name="Describe the surface / material texture:")
+            self.AddMultiLineEditText(ID_MAT_PROMPT, c4d.BFH_SCALEFIT, inith=54, style=wrap_style)
+
+            if self.GroupBegin(5020, c4d.BFH_SCALEFIT, cols=2, rows=0):
+                self.AddStaticText(0, c4d.BFH_LEFT, name="Material Name (optional):")
+                self.AddEditText(ID_MAT_NAME, c4d.BFH_SCALEFIT)
+
+                self.AddStaticText(0, c4d.BFH_LEFT, name="Aspect Ratio:")
+                self.AddComboBox(ID_MAT_ASPECT, c4d.BFH_SCALEFIT)
+                for idx, (_k, lbl) in enumerate(materials_c4d.IMAGE_ASPECT_RATIOS):
+                    self.AddChild(ID_MAT_ASPECT, idx, lbl)
+
+                self.AddStaticText(0, c4d.BFH_LEFT, name="Surface Finish:")
+                self.AddComboBox(ID_MAT_FINISH, c4d.BFH_SCALEFIT)
+                for idx, (_k, lbl) in enumerate(materials_c4d.MATERIAL_FINISHES):
+                    self.AddChild(ID_MAT_FINISH, idx, lbl)
+
+                self.AddStaticText(0, c4d.BFH_LEFT, name="Projection / Tiles:")
+                if self.GroupBegin(5021, c4d.BFH_SCALEFIT, cols=2, rows=0):
+                    self.AddComboBox(ID_MAT_PROJECTION, c4d.BFH_SCALEFIT)
+                    for idx, (_k, lbl) in enumerate(materials_c4d.TEXTURE_PROJECTIONS):
+                        self.AddChild(ID_MAT_PROJECTION, idx, lbl)
+                    self.AddEditNumberArrows(ID_MAT_TILES, c4d.BFH_RIGHT, initw=75)
+                    self.GroupEnd()
+                self.GroupEnd()
+
+            if self.GroupBegin(5022, c4d.BFH_SCALEFIT, cols=2, rows=0):
+                self.AddCheckbox(ID_MAT_CHK_SEAMLESS, c4d.BFH_LEFT, initw=0, inith=0, name="Seamless / Tileable")
+                self.AddCheckbox(ID_MAT_CHK_BUMP, c4d.BFH_LEFT, initw=0, inith=0, name="Add Bump Channel")
+                self.AddCheckbox(ID_MAT_CHK_AUTOCREATE, c4d.BFH_LEFT, initw=0, inith=0, name="Auto-Create Material")
+                if self._selected_objects:
+                    preview = ", ".join(self._selected_objects[:2])
+                    if len(self._selected_objects) > 2:
+                        preview += f" (+{len(self._selected_objects) - 2})"
+                    assign_lbl = f"Apply to Selected: {preview}"
+                else:
+                    assign_lbl = "Apply to Selected (none selected)"
+                self.AddCheckbox(ID_MAT_CHK_ASSIGN, c4d.BFH_LEFT, initw=0, inith=0, name=assign_lbl)
+                self.GroupEnd()
+
+            self.AddUserArea(ID_MAT_PREVIEW, c4d.BFH_SCALEFIT | c4d.BFV_SCALEFIT, initw=320, inith=220)
+            self.AttachUserArea(self._preview, ID_MAT_PREVIEW)
+
+            self.AddStaticText(ID_MAT_STATUS, c4d.BFH_SCALEFIT, name="Enter a material prompt and click Generate Texture.")
+            self.AddStaticText(ID_MAT_PATH, c4d.BFH_SCALEFIT, name="")
+
+            if self.GroupBegin(5025, c4d.BFH_SCALEFIT, cols=4, rows=0):
+                self.AddButton(ID_MAT_BTN_GEN, c4d.BFH_SCALEFIT, name="Generate Texture")
+                self.AddButton(ID_MAT_BTN_STOP, c4d.BFH_RIGHT, initw=60, name="Stop")
+                self.AddButton(ID_MAT_BTN_APPLY, c4d.BFH_RIGHT, initw=155, name="Create / Apply Material")
+                self.AddButton(ID_MAT_BTN_CLOSE, c4d.BFH_RIGHT, initw=75, name="Close")
+                self.GroupEnd()
+
+            self.GroupEnd()
+        return True
+
+    def InitValues(self):
+        provider, _base_url, _api_key, img_model, _role = config.get_model_for_task(self.cfg, "image")
+        model_disp = img_model or ("built-in" if provider in ("ANTIGRAVITY_CLI", "CODEX_CLI") else "(not set — configure in Settings)")
+        self.SetString(ID_MAT_HEADER, f"Image Generator: {provider} | {model_disp}")
+        self.SetString(ID_MAT_PROMPT, self._seed_text)
+        self.SetString(ID_MAT_NAME, "")
+        self.SetInt32(ID_MAT_ASPECT, 0)
+        self.SetInt32(ID_MAT_FINISH, 0)
+        self.SetInt32(ID_MAT_PROJECTION, 0)
+        self.SetFloat(ID_MAT_TILES, 1.0, min=0.1, max=50.0, step=0.5)
+        self.SetBool(ID_MAT_CHK_SEAMLESS, True)
+        self.SetBool(ID_MAT_CHK_BUMP, True)
+        self.SetBool(ID_MAT_CHK_AUTOCREATE, True)
+        has_sel = bool(self._selected_objects)
+        self.SetBool(ID_MAT_CHK_ASSIGN, has_sel)
+        self.Enable(ID_MAT_CHK_ASSIGN, has_sel)
+        self.Enable(ID_MAT_BTN_STOP, False)
+        self.Enable(ID_MAT_BTN_APPLY, False)
+        try:
+            self.SetTimer(80)
+        except Exception:
+            pass
+        return True
+
+    def DestroyWindow(self):
+        try:
+            self.SetTimer(0)
+        except Exception:
+            pass
+        self._cancel_event.set()
+
+    def _selected_finish_key(self):
+        idx = self.GetInt32(ID_MAT_FINISH)
+        if 0 <= idx < len(materials_c4d.MATERIAL_FINISHES):
+            return materials_c4d.MATERIAL_FINISHES[idx][0]
+        return "satin"
+
+    def _selected_aspect_key(self):
+        idx = self.GetInt32(ID_MAT_ASPECT)
+        if 0 <= idx < len(materials_c4d.IMAGE_ASPECT_RATIOS):
+            return materials_c4d.IMAGE_ASPECT_RATIOS[idx][0]
+        return "1:1"
+
+    def _selected_projection_key(self):
+        idx = self.GetInt32(ID_MAT_PROJECTION)
+        if 0 <= idx < len(materials_c4d.TEXTURE_PROJECTIONS):
+            return materials_c4d.TEXTURE_PROJECTIONS[idx][0]
+        return "cubic"
+
+    def _apply_material_now(self):
+        if not self._last_image_path or not os.path.isfile(self._last_image_path):
+            self.SetString(ID_MAT_STATUS, "Generate a texture first.")
+            return
+        user_prompt = self.GetString(ID_MAT_PROMPT).strip() or self._last_prompt_used
+        mat_name = materials_c4d.derive_material_name(user_prompt, self.GetString(ID_MAT_NAME))
+        finish_key = self._selected_finish_key()
+        proj_key = self._selected_projection_key()
+        tiles = float(self.GetFloat(ID_MAT_TILES) or 1.0)
+        add_bump = bool(self.GetBool(ID_MAT_CHK_BUMP))
+        assign_sel = bool(self._selected_objects and self.GetBool(ID_MAT_CHK_ASSIGN))
+
+        doc = c4d.documents.GetActiveDocument()
+        ok, msg, final_name, assigned = materials_c4d.create_c4d_material_from_texture(
+            doc=doc,
+            image_path=self._last_image_path,
+            mat_name=mat_name,
+            finish_key=finish_key,
+            add_bump=add_bump,
+            assign_to_selected=assign_sel,
+            projection=proj_key,
+            tiles=tiles,
+        )
+        self.SetString(ID_MAT_STATUS, msg)
+        if ok:
+            self.created_summary = (
+                f"Material '{final_name}' ({finish_key}, {proj_key} x{tiles:g}"
+                + (f", applied to {assigned} object(s)" if assigned else "")
+                + f")\nTexture: {self._last_image_path}"
+            )
+
+    def _start_generate(self):
+        if self._generating:
+            return
+        user_prompt = self.GetString(ID_MAT_PROMPT).strip()
+        if not user_prompt:
+            self.SetString(ID_MAT_STATUS, "Describe the material texture you want to generate first.")
+            return
+
+        provider, base_url, api_key, img_model, _role = config.get_model_for_task(self.cfg, "image")
+        if provider in ("ANTHROPIC", "CLAUDE_CLI", "DEEPSEEK", "OLLAMA"):
+            self.SetString(
+                ID_MAT_STATUS,
+                f"{provider} does not support image generation. Switch to Antigravity CLI, OpenRouter, OpenAI, or Gemini in Settings.",
+            )
+            return
+        if not api_client.is_cli_provider(provider) and not api_key:
+            self.SetString(ID_MAT_STATUS, f"Set an API key for {provider} in Settings first.")
+            return
+        if not api_client.is_cli_provider(provider) and not img_model:
+            self.SetString(ID_MAT_STATUS, f"Set an Image Gen Model for {provider} in Settings first.")
+            return
+
+        finish_key = self._selected_finish_key()
+        aspect_ratio = self._selected_aspect_key()
+        seamless = bool(self.GetBool(ID_MAT_CHK_SEAMLESS))
+        full_prompt = materials_c4d.build_texture_prompt(user_prompt, finish_key=finish_key, seamless=seamless)
+        mat_name = materials_c4d.derive_material_name(user_prompt, self.GetString(ID_MAT_NAME))
+
+        doc = c4d.documents.GetActiveDocument()
+        # Resolve target directory on main thread before spawning worker
+        tex_dir = materials_c4d.resolve_textures_dir(doc=doc)
+
+        self._generating = True
+        self._cancel_event.clear()
+        self._last_prompt_used = user_prompt
+        self.Enable(ID_MAT_BTN_GEN, False)
+        self.Enable(ID_MAT_BTN_STOP, True)
+        self.Enable(ID_MAT_BTN_APPLY, False)
+        self._preview.set_placeholder("Generating texture...")
+        self.SetString(ID_MAT_STATUS, f"Generating texture [{provider}: {img_model or 'built-in'}]...")
+
+        def worker():
+            try:
+                img_bytes, ext = api_client.generate_image(
+                    provider=provider,
+                    base_url=base_url,
+                    api_key=api_key,
+                    model=img_model,
+                    prompt=full_prompt,
+                    aspect_ratio=aspect_ratio,
+                    timeout=150,
+                    cancel_event=self._cancel_event,
+                )
+                clean_ext = (ext or "png").lstrip(".").lower()
+                if clean_ext not in ("png", "jpg", "jpeg", "webp"):
+                    clean_ext = "png"
+                stamp = time.strftime("%Y%m%d_%H%M%S")
+                fname = f"{materials_c4d._slugify(mat_name)}_{stamp}.{clean_ext}"
+                out_path = os.path.join(tex_dir, fname)
+                with open(out_path, "wb") as fh:
+                    fh.write(img_bytes)
+                self._q.put(("done", (True, out_path)))
+            except Exception as exc:
+                self._q.put(("done", (False, str(exc))))
+
+        threading.Thread(target=worker, daemon=True, name="CinePalImageWorker").start()
+
+    def Timer(self, msg):
+        while True:
+            try:
+                kind, payload = self._q.get_nowait()
+            except queue.Empty:
+                break
+            if kind == "done":
+                ok, value = payload
+                self._generating = False
+                self.Enable(ID_MAT_BTN_GEN, True)
+                self.Enable(ID_MAT_BTN_STOP, False)
+                if not ok:
+                    self._preview.set_placeholder("Generation failed")
+                    self.SetString(ID_MAT_STATUS, f"Error: {value[:110]}")
+                    self.Enable(ID_MAT_BTN_APPLY, bool(self._last_image_path))
+                    continue
+
+                self._last_image_path = value
+                self.did_generate = True
+                self._preview.set_image_path(value)
+                self.SetString(ID_MAT_PATH, f"Saved: {value}")
+                self.Enable(ID_MAT_BTN_APPLY, True)
+                if self.GetBool(ID_MAT_CHK_AUTOCREATE):
+                    self._apply_material_now()
+                else:
+                    self.SetString(ID_MAT_STATUS, "Texture generated! Click 'Create / Apply Material' to build C4D material.")
+
+    def Command(self, cid, msg):
+        if cid == ID_MAT_BTN_GEN:
+            self._start_generate()
+            return True
+        if cid == ID_MAT_BTN_STOP:
+            self._cancel_event.set()
+            self.SetString(ID_MAT_STATUS, "Cancelling...")
+            return True
+        if cid == ID_MAT_BTN_APPLY:
+            self._apply_material_now()
+            return True
+        if cid == ID_MAT_BTN_CLOSE:
+            self.Close()
+            return True
         return True
 
 
@@ -1290,11 +1659,13 @@ class ChatViewArea(c4d.gui.GeUserArea):
 
             code_pad_x = 10
             code_pad_y = 6
+            sel_range = self._ordered_selection()
             for blk in card.get("blocks") or []:
                 by0 = cy0 + blk["rel_y0"]
                 by1 = cy0 + blk["rel_y1"]
                 if by1 < y1 - 20 or by0 > y2 + 20:
                     continue
+                l_start = blk.get("line_start_idx", -1)
                 if blk["kind"] == "code":
                     bx0 = rx0 + pad_x - 2
                     bx1 = rx1 - pad_x + 2
@@ -1341,16 +1712,44 @@ class ChatViewArea(c4d.gui.GeUserArea):
                         blk["run_rect"] = None
 
                     code_y = by0 + hdr_h + code_pad_y
-                    self.DrawSetTextCol(c4d.Vector(0.84, 0.89, 0.95), c4d.COLOR_TRANS)
-                    for ln in blk["lines"]:
+                    for li_off, ln in enumerate(blk["lines"]):
+                        g_li = l_start + li_off
+                        if sel_range and sel_range[0][0] <= g_li <= sel_range[1][0]:
+                            c0 = sel_range[0][1] if g_li == sel_range[0][0] else 0
+                            c1 = sel_range[1][1] if g_li == sel_range[1][0] else len(ln)
+                            px0 = self.DrawGetTextWidth(ln[:c0]) if c0 > 0 else 0
+                            px1 = self.DrawGetTextWidth(ln[:c1]) if c1 > 0 else (px0 + 6 if not ln else px0)
+                            if px1 > px0:
+                                self.DrawSetPen(c4d.Vector(0.20, 0.42, 0.69))
+                                self.DrawRectangle(
+                                    bx0 + code_pad_x + px0,
+                                    code_y - 1,
+                                    bx0 + code_pad_x + px1,
+                                    code_y + lh - 1,
+                                )
                         if ln:
+                            self.DrawSetTextCol(c4d.Vector(0.84, 0.89, 0.95), c4d.COLOR_TRANS)
                             self.DrawText(ln, bx0 + code_pad_x, code_y)
                         code_y += lh
                 else:
                     ty = by0
-                    self.DrawSetTextCol(c4d.Vector(0.93, 0.94, 0.96), c4d.COLOR_TRANS)
-                    for ln in blk["lines"]:
+                    for li_off, ln in enumerate(blk["lines"]):
+                        g_li = l_start + li_off
+                        if sel_range and sel_range[0][0] <= g_li <= sel_range[1][0]:
+                            c0 = sel_range[0][1] if g_li == sel_range[0][0] else 0
+                            c1 = sel_range[1][1] if g_li == sel_range[1][0] else len(ln)
+                            px0 = self.DrawGetTextWidth(ln[:c0]) if c0 > 0 else 0
+                            px1 = self.DrawGetTextWidth(ln[:c1]) if c1 > 0 else (px0 + 6 if not ln else px0)
+                            if px1 > px0:
+                                self.DrawSetPen(c4d.Vector(0.20, 0.42, 0.69))
+                                self.DrawRectangle(
+                                    rx0 + pad_x + px0,
+                                    ty - 1,
+                                    rx0 + pad_x + px1,
+                                    ty + lh - 1,
+                                )
                         if ln:
+                            self.DrawSetTextCol(c4d.Vector(0.93, 0.94, 0.96), c4d.COLOR_TRANS)
                             self.DrawText(ln, rx0 + pad_x, ty)
                         ty += lh
 
@@ -1493,13 +1892,19 @@ class SettingsDialog(c4d.gui.GeDialog):
     def __init__(self, cfg, cached_meter=None):
         super().__init__()
         self.cfg = cfg
-        self._cached_meter = cached_meter or {}
+        self._cached_meter = dict(cached_meter) if isinstance(cached_meter, dict) else {}
+        self.updated_meter = None
         self.saved = False
         self._provider_keys = [p[0] for p in config.PROVIDERS]
+        self._image_provider_keys = [p[0] for p in config.IMAGE_PROVIDERS]
         self._fetched_chat_models = []
         self._fetched_vision_models = []
+        self._fetched_image_models = []
         self._real_api_key = ""
         self._masked_display = ""
+        self._real_image_api_key = ""
+        self._masked_image_display = ""
+        self._last_img_eff_prov = ""
         self._gem_bar = QuotaBarArea(min_w=340)
         self._tp_bar = QuotaBarArea(min_w=340)
 
@@ -1574,6 +1979,26 @@ class SettingsDialog(c4d.gui.GeDialog):
                 self.AddStaticText(ID_SET_TEST_STATUS, c4d.BFH_SCALEFIT, name="Ready")
                 self.GroupEnd()
 
+            if self.GroupBegin(2018, c4d.BFH_SCALEFIT, cols=2, rows=0, title="Image Generator (AI Materials)"):
+                self.GroupBorder(c4d.BORDER_GROUP_IN)
+                self.GroupBorderSpace(8, 8, 8, 8)
+
+                self.AddStaticText(0, c4d.BFH_LEFT, name="Image Generator:")
+                self.AddComboBox(ID_SET_IMAGE_PROVIDER, c4d.BFH_SCALEFIT)
+                for idx, (_key, label) in enumerate(config.IMAGE_PROVIDERS):
+                    self.AddChild(ID_SET_IMAGE_PROVIDER, idx, label)
+
+                self.AddStaticText(0, c4d.BFH_LEFT, name="Image API Key:")
+                self.AddEditText(ID_SET_IMAGE_API_KEY, c4d.BFH_SCALEFIT, editflags=pw_flag)
+
+                self.AddStaticText(0, c4d.BFH_LEFT, name="Image Gen Model:")
+                if self.GroupBegin(ID_SET_MODEL_IMAGE_GRP, c4d.BFH_SCALEFIT, cols=3, rows=0):
+                    self.AddEditText(ID_SET_IMAGE_MODEL, c4d.BFH_SCALEFIT, initw=175)
+                    self.AddComboBox(ID_SET_IMAGE_PICKER, c4d.BFH_SCALEFIT, initw=140)
+                    self.AddButton(ID_SET_IMAGE_FETCH_BTN, c4d.BFH_RIGHT, initw=58, name="Fetch")
+                    self.GroupEnd()
+                self.GroupEnd()
+
             if self.GroupBegin(2019, c4d.BFH_SCALEFIT, cols=2, rows=0, title="C4D -> Blender Bridge"):
                 self.GroupBorder(c4d.BORDER_GROUP_IN)
                 self.GroupBorderSpace(8, 8, 8, 8)
@@ -1603,7 +2028,13 @@ class SettingsDialog(c4d.gui.GeDialog):
         cur_prov = str(self.cfg.get("provider") or "OPENROUTER").upper()
         prov_idx = self._provider_keys.index(cur_prov) if cur_prov in self._provider_keys else 0
         self.SetInt32(ID_SET_PROVIDER, prov_idx)
+
+        cur_img_prov = str(self.cfg.get("image_provider") or "SAME").upper()
+        img_prov_idx = self._image_provider_keys.index(cur_img_prov) if cur_img_prov in self._image_provider_keys else 0
+        self.SetInt32(ID_SET_IMAGE_PROVIDER, img_prov_idx)
+
         self._load_provider_fields(cur_prov)
+        self._load_image_provider_fields()
 
         cur_style = str(self.cfg.get("response_style") or "balanced").lower()
         style_idx = STYLE_KEYS.index(cur_style) if cur_style in STYLE_KEYS else 1
@@ -1628,12 +2059,35 @@ class SettingsDialog(c4d.gui.GeDialog):
             return self._provider_keys[idx]
         return "OPENROUTER"
 
+    def _active_image_provider_key(self):
+        idx = self.GetInt32(ID_SET_IMAGE_PROVIDER)
+        if 0 <= idx < len(self._image_provider_keys):
+            return self._image_provider_keys[idx]
+        return "SAME"
+
+    def _effective_image_provider_key(self):
+        sel = self._active_image_provider_key()
+        if sel == "SAME":
+            return self._active_provider_key()
+        return sel
+
     def _resolved_api_key(self):
         typed = self.GetString(ID_SET_API_KEY).strip()
         if not typed:
             return ""
         if typed == self._masked_display or _is_masked_placeholder(typed):
             return self._real_api_key
+        return typed
+
+    def _resolved_image_api_key(self):
+        eff_prov = self._effective_image_provider_key()
+        if eff_prov == self._active_provider_key():
+            return self._resolved_api_key()
+        typed = self.GetString(ID_SET_IMAGE_API_KEY).strip()
+        if not typed or typed.startswith("("):
+            return ""
+        if typed == self._masked_image_display or _is_masked_placeholder(typed):
+            return self._real_image_api_key
         return typed
 
     def _stash_current_provider_fields(self, prov_key):
@@ -1646,6 +2100,67 @@ class SettingsDialog(c4d.gui.GeDialog):
         entry["model"] = chat_m
         entry["vision_model"] = self.GetString(ID_SET_VISION_MODEL).strip()
         entry["code_model"] = self.GetString(ID_SET_CODE_MODEL).strip()
+
+    def _stash_image_provider_fields(self, eff_prov=None):
+        target = eff_prov or self._last_img_eff_prov
+        if not target:
+            return
+        providers = self.cfg.setdefault("providers", {})
+        entry = providers.setdefault(target, {})
+        entry["image_model"] = self.GetString(ID_SET_IMAGE_MODEL).strip()
+        # Only overwrite api_key when editing a separate API-key provider
+        if target != self._active_provider_key() and not api_client.is_cli_provider(target) and target != "OLLAMA":
+            typed = self.GetString(ID_SET_IMAGE_API_KEY).strip()
+            if not typed.startswith("("):
+                if not typed:
+                    entry["api_key"] = ""
+                elif typed == self._masked_image_display or _is_masked_placeholder(typed):
+                    entry["api_key"] = self._real_image_api_key
+                else:
+                    entry["api_key"] = typed
+
+    def _load_image_provider_fields(self, fetched_models=None):
+        main_prov = self._active_provider_key()
+        eff_prov = self._effective_image_provider_key()
+        providers = self.cfg.get("providers") or {}
+        entry = providers.get(eff_prov) or config.PROVIDER_DEFAULTS.get(eff_prov) or {}
+        models = config.get_provider_models(self.cfg, eff_prov)
+        img_model = models["image"]
+
+        is_cli = api_client.is_cli_provider(eff_prov)
+        same_as_main = (eff_prov == main_prov)
+        needs_separate_key = (not same_as_main) and (not is_cli) and (eff_prov != "OLLAMA")
+
+        self.Enable(ID_SET_IMAGE_API_KEY, needs_separate_key)
+        if needs_separate_key:
+            self._real_image_api_key = str(entry.get("api_key") or "")
+            self._masked_image_display = _mask_api_key(self._real_image_api_key)
+            self.SetString(ID_SET_IMAGE_API_KEY, self._masked_image_display)
+        elif is_cli:
+            self._real_image_api_key = ""
+            self._masked_image_display = ""
+            self.SetString(ID_SET_IMAGE_API_KEY, "(CLI subscription — no API key needed)")
+        elif same_as_main:
+            self._real_image_api_key = ""
+            self._masked_image_display = ""
+            self.SetString(ID_SET_IMAGE_API_KEY, "(Uses main provider API key)")
+        else:
+            self._real_image_api_key = ""
+            self._masked_image_display = ""
+            self.SetString(ID_SET_IMAGE_API_KEY, "")
+
+        self.SetString(ID_SET_IMAGE_MODEL, str(img_model))
+        if fetched_models is not None:
+            img_list = list(fetched_models)
+        elif eff_prov == "ANTIGRAVITY_CLI":
+            img_list = ["antigravity-image-generator"]
+        elif eff_prov == "CODEX_CLI":
+            img_list = ["codex-image-generator"]
+        else:
+            img_list = []
+        self._fetched_image_models = img_list
+        self._populate_role_picker(ID_SET_IMAGE_PICKER, self._fetched_image_models, img_model, allow_same_as_chat=False)
+        self._last_img_eff_prov = eff_prov
 
     def _populate_role_picker(self, combo_id, models, current_model="", allow_same_as_chat=False):
         self.FreeChildren(combo_id)
@@ -1670,12 +2185,24 @@ class SettingsDialog(c4d.gui.GeDialog):
                 sel_idx = idx
         self.SetInt32(combo_id, sel_idx)
 
-    def _populate_all_model_pickers(self, chat_models, vision_models=None, cur_chat="", cur_vision="", cur_code=""):
+    def _populate_all_model_pickers(
+        self,
+        chat_models,
+        vision_models=None,
+        cur_chat="",
+        cur_vision="",
+        cur_code="",
+        image_models=None,
+        cur_image="",
+    ):
         self._fetched_chat_models = list(chat_models or [])
         self._fetched_vision_models = list(vision_models or chat_models or [])
         self._populate_role_picker(ID_SET_MODEL_PICKER, self._fetched_chat_models, cur_chat, allow_same_as_chat=False)
         self._populate_role_picker(ID_SET_VISION_PICKER, self._fetched_vision_models, cur_vision, allow_same_as_chat=True)
         self._populate_role_picker(ID_SET_CODE_PICKER, self._fetched_chat_models, cur_code, allow_same_as_chat=True)
+        if image_models is not None:
+            self._fetched_image_models = list(image_models)
+            self._populate_role_picker(ID_SET_IMAGE_PICKER, self._fetched_image_models, cur_image, allow_same_as_chat=False)
 
     def _refresh_quota_or_credits(self):
         prov_key = self._active_provider_key()
@@ -1688,8 +2215,22 @@ class SettingsDialog(c4d.gui.GeDialog):
                 self.SetString(ID_SET_CREDITS_LBL, "Enter API key first")
                 return
             self.SetString(ID_SET_CREDITS_LBL, "Checking OpenRouter credits...")
-            ok, summary, _info = api_client.fetch_openrouter_credits(base_url, api_key, timeout=10)
+            ok, summary, info = api_client.fetch_openrouter_credits(base_url, api_key, timeout=10)
             self.SetString(ID_SET_CREDITS_LBL, summary if ok else f"Unavailable ({summary[:45]})")
+            if ok:
+                frac = 1.0
+                if isinstance(info, dict):
+                    tot = info.get("total_credits")
+                    rem = info.get("remaining")
+                    if isinstance(tot, (int, float)) and tot > 0 and isinstance(rem, (int, float)):
+                        frac = max(0.0, min(1.0, rem / tot))
+                self.updated_meter = {
+                    "kind": "openrouter",
+                    "provider": "OPENROUTER",
+                    "summary": summary,
+                    "frac": frac,
+                }
+                self._cached_meter = self.updated_meter
             return
 
         if prov_key == "ANTIGRAVITY_CLI":
@@ -1698,6 +2239,12 @@ class SettingsDialog(c4d.gui.GeDialog):
             ok, summary, details = api_client.fetch_antigravity_usage(custom_path, timeout=20)
             if ok and isinstance(details, dict):
                 self.SetString(ID_SET_CREDITS_LBL, "Antigravity quota updated")
+                self.updated_meter = {
+                    "kind": "antigravity",
+                    "provider": "ANTIGRAVITY_CLI",
+                    "details": details,
+                }
+                self._cached_meter = self.updated_meter
                 self._gem_bar.set_values(
                     details.get("gemini_5h", -1.0),
                     details.get("gemini_5h_reset", ""),
@@ -1730,6 +2277,7 @@ class SettingsDialog(c4d.gui.GeDialog):
         chat_model = models["chat"]
         vision_model = models["vision"]
         code_model = models["code"]
+        image_model = models["image"]
 
         self.SetString(ID_SET_BASE_URL, str(base_url))
         self._real_api_key = str(api_key or "")
@@ -1738,6 +2286,7 @@ class SettingsDialog(c4d.gui.GeDialog):
         self.SetString(ID_SET_MODEL, str(chat_model))
         self.SetString(ID_SET_VISION_MODEL, str(vision_model))
         self.SetString(ID_SET_CODE_MODEL, str(code_model))
+        self.SetString(ID_SET_IMAGE_MODEL, str(image_model))
 
         is_cli = api_client.is_cli_provider(prov_key)
         self.Enable(ID_SET_API_KEY, not is_cli and prov_key != "OLLAMA")
@@ -1780,18 +2329,63 @@ class SettingsDialog(c4d.gui.GeDialog):
 
         if is_cli:
             cli_models = api_client.CLI_MODELS_CATALOG.get(prov_key, [])
-            self._populate_all_model_pickers(cli_models, cli_models, chat_model, vision_model, code_model)
+            self._populate_all_model_pickers(
+                cli_models,
+                cli_models,
+                chat_model,
+                vision_model,
+                code_model,
+            )
         else:
             self._populate_all_model_pickers([], [], chat_model, vision_model, code_model)
         self.SetString(ID_SET_TEST_STATUS, "Ready")
         self._last_prov_key = prov_key
 
+    def _fetch_image_models(self):
+        eff_prov = self._effective_image_provider_key()
+        providers = self.cfg.get("providers") or {}
+        entry = providers.get(eff_prov) or config.PROVIDER_DEFAULTS.get(eff_prov) or {}
+        defaults = config.PROVIDER_DEFAULTS.get(eff_prov, {"base_url": ""})
+        if eff_prov == self._active_provider_key():
+            base_url = self.GetString(ID_SET_BASE_URL).strip() or defaults["base_url"]
+        else:
+            base_url = str(entry.get("base_url") or defaults["base_url"])
+        api_key = self._resolved_image_api_key()
+        self.SetString(ID_SET_TEST_STATUS, f"Fetching image models for {eff_prov}...")
+        ok, status_msg, models_dict = api_client.test_connection(
+            provider=eff_prov,
+            base_url=base_url,
+            api_key=api_key,
+            timeout=15,
+        )
+        self.SetString(ID_SET_TEST_STATUS, status_msg[:110])
+        image_models = (models_dict or {}).get("image") or []
+        if ok and image_models:
+            cur_img = self.GetString(ID_SET_IMAGE_MODEL).strip()
+            self._fetched_image_models = list(image_models[:80])
+            self._populate_role_picker(ID_SET_IMAGE_PICKER, self._fetched_image_models, cur_img, allow_same_as_chat=False)
+            if not cur_img:
+                self.SetString(ID_SET_IMAGE_MODEL, image_models[0])
+
     def Command(self, cid, msg):
         if cid == ID_SET_PROVIDER:
             if hasattr(self, "_last_prov_key"):
                 self._stash_current_provider_fields(self._last_prov_key)
+            if self._last_img_eff_prov:
+                self._stash_image_provider_fields(self._last_img_eff_prov)
             new_prov = self._active_provider_key()
             self._load_provider_fields(new_prov)
+            self._load_image_provider_fields()
+            return True
+
+        if cid == ID_SET_IMAGE_PROVIDER:
+            if self._last_img_eff_prov:
+                self._stash_image_provider_fields(self._last_img_eff_prov)
+            self._load_image_provider_fields()
+            return True
+
+        if cid == ID_SET_IMAGE_FETCH_BTN:
+            self._fetch_image_models()
             return True
 
         if cid == ID_SET_CREDITS_BTN:
@@ -1820,6 +2414,12 @@ class SettingsDialog(c4d.gui.GeDialog):
                 self.SetString(ID_SET_CODE_MODEL, self._fetched_chat_models[idx - 1])
             return True
 
+        if cid == ID_SET_IMAGE_PICKER:
+            idx = self.GetInt32(ID_SET_IMAGE_PICKER)
+            if 0 <= idx < len(self._fetched_image_models):
+                self.SetString(ID_SET_IMAGE_MODEL, self._fetched_image_models[idx])
+            return True
+
         if cid == ID_SET_TEST_BTN:
             prov_key = self._active_provider_key()
             base_url = self.GetString(ID_SET_BASE_URL).strip()
@@ -1834,19 +2434,25 @@ class SettingsDialog(c4d.gui.GeDialog):
             self.SetString(ID_SET_TEST_STATUS, status_msg[:110])
             chat_models = (models_dict or {}).get("chat") or []
             vision_models = (models_dict or {}).get("vision") or chat_models
-            if ok and chat_models:
+            image_models = (models_dict or {}).get("image") or []
+            if ok and (chat_models or image_models):
                 cur_chat = self.GetString(ID_SET_MODEL).strip()
                 cur_vis = self.GetString(ID_SET_VISION_MODEL).strip()
                 cur_code = self.GetString(ID_SET_CODE_MODEL).strip()
+                cur_img = self.GetString(ID_SET_IMAGE_MODEL).strip()
                 self._populate_all_model_pickers(
                     chat_models[:80],
                     vision_models[:80],
                     cur_chat,
                     cur_vis,
                     cur_code,
+                    image_models=(image_models[:80] if self._effective_image_provider_key() == prov_key else self._fetched_image_models),
+                    cur_image=cur_img,
                 )
-                if not cur_chat:
+                if not cur_chat and chat_models:
                     self.SetString(ID_SET_MODEL, chat_models[0])
+                if self._effective_image_provider_key() == prov_key and not cur_img and image_models:
+                    self.SetString(ID_SET_IMAGE_MODEL, image_models[0])
             if prov_key in ("OPENROUTER", "ANTIGRAVITY_CLI"):
                 self._refresh_quota_or_credits()
             return True
@@ -1854,7 +2460,9 @@ class SettingsDialog(c4d.gui.GeDialog):
         if cid == ID_SET_SAVE:
             prov_key = self._active_provider_key()
             self._stash_current_provider_fields(prov_key)
+            self._stash_image_provider_fields(self._effective_image_provider_key())
             self.cfg["provider"] = prov_key
+            self.cfg["image_provider"] = self._active_image_provider_key()
             style_idx = self.GetInt32(ID_SET_RESPONSE_STYLE)
             self.cfg["response_style"] = STYLE_KEYS[style_idx] if 0 <= style_idx < len(STYLE_KEYS) else "balanced"
             font_idx = self.GetInt32(ID_SET_FONT_SIZE)
@@ -1941,11 +2549,12 @@ class CinePalDialog(c4d.gui.GeDialog):
                 self.AddButton(ID_BTN_STOP, c4d.BFH_RIGHT, initw=58, name="Stop")
                 self.GroupEnd()
 
-            # Context toggles + MoGraph Idea Roller button
-            if self.GroupBegin(ID_GRP_CONTEXT, c4d.BFH_SCALEFIT, cols=3, rows=0):
+            # Context toggles + AI Material & MoGraph Idea Roller buttons
+            if self.GroupBegin(ID_GRP_CONTEXT, c4d.BFH_SCALEFIT, cols=4, rows=0):
                 self.AddCheckbox(ID_CHK_SCENE_CTX, c4d.BFH_LEFT, initw=0, inith=0, name="Scene Context")
                 self.AddCheckbox(ID_CHK_VIEWPORT, c4d.BFH_LEFT, initw=0, inith=0, name="Viewport Vision")
-                self.AddButton(ID_BTN_ROLL_IDEAS, c4d.BFH_RIGHT, initw=115, name="Roll Ideas...")
+                self.AddButton(ID_BTN_AI_MATERIAL, c4d.BFH_RIGHT, initw=100, name="AI Material...")
+                self.AddButton(ID_BTN_ROLL_IDEAS, c4d.BFH_RIGHT, initw=105, name="Roll Ideas...")
                 self.GroupEnd()
 
             # Prompt input
@@ -2097,7 +2706,7 @@ class CinePalDialog(c4d.gui.GeDialog):
                             rem = info.get("remaining")
                             if isinstance(tot, (int, float)) and tot > 0 and isinstance(rem, (int, float)):
                                 frac = max(0.0, min(1.0, rem / tot))
-                        self._ui_queue.put(("meter", {"kind": "openrouter", "summary": summary, "frac": frac}))
+                        self._ui_queue.put(("meter", {"kind": "openrouter", "provider": "OPENROUTER", "summary": summary, "frac": frac}))
                     else:
                         self._ui_queue.put(("meter", {"kind": "none", "label": f"OpenRouter: {summary[:40]}"}))
                     c4d.SpecialEventAdd(PLUGIN_ID)
@@ -2117,7 +2726,7 @@ class CinePalDialog(c4d.gui.GeDialog):
                 try:
                     ok, summary, details = api_client.fetch_antigravity_usage(base_url, timeout=20)
                     if ok and isinstance(details, dict):
-                        self._ui_queue.put(("meter", {"kind": "antigravity", "details": details}))
+                        self._ui_queue.put(("meter", {"kind": "antigravity", "provider": "ANTIGRAVITY_CLI", "details": details}))
                     else:
                         self._ui_queue.put(("meter", {"kind": "none", "label": f"Antigravity: {summary[:40]}"}))
                     c4d.SpecialEventAdd(PLUGIN_ID)
@@ -2136,6 +2745,7 @@ class CinePalDialog(c4d.gui.GeDialog):
         self.Enable(ID_BTN_RUN_SCRIPT, (not self._streaming) and bool(self._last_python_code))
         self.Enable(ID_BTN_FIX_SCRIPT, (not self._streaming) and bool(self._last_traceback))
         self.Enable(ID_BTN_COPY_LAST, bool(self._last_assistant_raw))
+        self.Enable(ID_BTN_AI_MATERIAL, not self._streaming)
         self.Enable(ID_BTN_ROLL_IDEAS, not self._streaming)
 
     def _render_transcript(self, scroll_to_bottom=True):
@@ -2381,6 +2991,40 @@ class CinePalDialog(c4d.gui.GeDialog):
             self.SetString(ID_TXT_PROMPT, dlg.selected_prompt)
             self.SetString(ID_LBL_AI_STATUS, "Idea loaded — press Ctrl+Enter to send")
 
+    def _open_ai_material(self):
+        if self._streaming:
+            return
+        seed = self.GetString(ID_TXT_PROMPT).strip()
+        doc = c4d.documents.GetActiveDocument()
+        selected_labels = []
+        if doc is not None:
+            try:
+                flags = getattr(c4d, "GETACTIVEOBJECTFLAGS_NONE", 0)
+                sel_objs = doc.GetActiveObjects(flags) or []
+                for obj in sel_objs[:8]:
+                    name = obj.GetName()
+                    tname = obj.GetTypeName()
+                    selected_labels.append(f"{name} ({tname})" if tname and tname != name else name)
+            except Exception:
+                selected_labels = []
+
+        dlg = ImageMaterialDialog(
+            self.cfg,
+            seed_text=seed,
+            selected_objects=selected_labels,
+        )
+        dlg.Open(c4d.DLG_TYPE_MODAL_RESIZEABLE, defaultw=560, defaulth=580)
+        if dlg.did_generate:
+            self._refresh_meter_async(quiet=True)
+        if dlg.created_summary:
+            self.history.append({
+                "role": "assistant",
+                "meta": "AI Material",
+                "text": dlg.created_summary,
+            })
+            self.SetString(ID_LBL_AI_STATUS, "AI Material created (Ctrl+Z to undo)")
+            self._render_transcript(scroll_to_bottom=True)
+
     # ------------------------------------------------------------------
     # Blender Bridge Flow
     # ------------------------------------------------------------------
@@ -2411,13 +3055,29 @@ class CinePalDialog(c4d.gui.GeDialog):
     # ------------------------------------------------------------------
     def Command(self, cid, msg):
         if cid == ID_BTN_SETTINGS:
+            prev_prov, prev_url, prev_key, _prev_model = config.get_active_provider_settings(self.cfg)
             dlg = SettingsDialog(self.cfg, cached_meter=self._cached_meter)
-            dlg.Open(c4d.DLG_TYPE_MODAL_RESIZEABLE, defaultw=600, defaulth=530)
+            dlg.Open(c4d.DLG_TYPE_MODAL_RESIZEABLE, defaultw=610, defaulth=640)
+
+            cur_prov, cur_url, cur_key, _cur_model = config.get_active_provider_settings(self.cfg)
+            synced_from_settings = False
+            if isinstance(dlg.updated_meter, dict) and dlg.updated_meter.get("provider") == cur_prov:
+                self._update_chat_quota_bars(dlg.updated_meter)
+                self._last_meter_poll = time.monotonic()
+                synced_from_settings = True
+
             if dlg.saved:
                 self._chat_view.set_font_size(int(self.cfg.get("chat_font_size", 14)))
                 self._refresh_header()
-                self._refresh_meter_async()
+                creds_changed = (cur_prov != prev_prov) or (cur_url != prev_url) or (cur_key != prev_key)
+                has_cached = (self._cached_meter.get("provider") == cur_prov)
+                if not synced_from_settings and (creds_changed or not has_cached):
+                    self._refresh_meter_async()
                 self._render_transcript(scroll_to_bottom=True)
+            return True
+
+        if cid == ID_BTN_AI_MATERIAL:
+            self._open_ai_material()
             return True
 
         if cid == ID_BTN_ROLL_IDEAS:

@@ -125,6 +125,19 @@ def _subprocess_creationflags():
     return getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 
 
+def _subprocess_startupinfo():
+    """Return a Windows STARTUPINFO hiding any console/helper window flash."""
+    if os.name != "nt":
+        return None
+    try:
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 1)
+        si.wShowWindow = getattr(subprocess, "SW_HIDE", 0)
+        return si
+    except Exception:
+        return None
+
+
 def _clean_cli_env():
     """Return a clean copy of os.environ without Cinema 4D's overridden SSL/Python vars.
 
@@ -166,6 +179,7 @@ def _cli_version_check(provider, custom_path="", timeout=12):
             errors="replace",
             timeout=timeout,
             creationflags=_subprocess_creationflags(),
+            startupinfo=_subprocess_startupinfo(),
             env=_clean_cli_env(),
         )
         ver = (proc.stdout or proc.stderr or "").strip().splitlines()
@@ -188,6 +202,7 @@ def _cli_fetch_antigravity_models(exe, timeout=15):
             errors="replace",
             timeout=timeout,
             creationflags=_subprocess_creationflags(),
+            startupinfo=_subprocess_startupinfo(),
             env=_clean_cli_env(),
         )
         if proc.returncode != 0:
@@ -248,6 +263,7 @@ def fetch_antigravity_usage(custom_path="", timeout=20):
             errors="replace",
             timeout=timeout,
             creationflags=_subprocess_creationflags(),
+            startupinfo=_subprocess_startupinfo(),
             env=_clean_cli_env(),
         )
     except Exception as exc:
@@ -489,6 +505,7 @@ def _run_cli_completion(provider, custom_path, model, messages, on_chunk=None, c
             encoding="utf-8",
             errors="replace",
             creationflags=_subprocess_creationflags(),
+            startupinfo=_subprocess_startupinfo(),
             env=_clean_cli_env(),
         )
         try:
@@ -1293,7 +1310,7 @@ def _generate_image_antigravity(custom_path, prompt, aspect_ratio="1:1", timeout
     """Generate an image via Antigravity CLI's built-in `image-generator` subagent (included in subscription)."""
     exe = resolve_cli_binary("ANTIGRAVITY_CLI", custom_path)
     if not exe:
-        raise RuntimeError("Antigravity CLI (agy) not found. Install it or set its path in BlendPal Preferences.")
+        raise RuntimeError("Antigravity CLI (agy) not found. Install it or set its path in CinePal Settings.")
 
     ar_note = f" Aspect ratio: {aspect_ratio}." if (aspect_ratio and aspect_ratio != "AUTO") else ""
     full_prompt = (
@@ -1319,6 +1336,7 @@ def _generate_image_antigravity(custom_path, prompt, aspect_ratio="1:1", timeout
         encoding="utf-8",
         errors="replace",
         creationflags=_subprocess_creationflags(),
+        startupinfo=_subprocess_startupinfo(),
             env=_clean_cli_env(),
     )
     try:
@@ -1400,7 +1418,7 @@ def _generate_image_antigravity(custom_path, prompt, aspect_ratio="1:1", timeout
 
     if not found_path:
         err_hint = (stderr_txt or response_txt or "").strip()[:220]
-        raise RuntimeError(_friendly_cli_error("ANTIGRAVITY_CLI", f"Antigravity CLI did not produce an image file — check your Antigravity quota limit or try a backup Image Generator in Preferences. {err_hint}"))
+        raise RuntimeError(_friendly_cli_error("ANTIGRAVITY_CLI", f"Antigravity CLI did not produce an image file — check your Antigravity quota limit or try another provider in CinePal Settings. {err_hint}"))
 
     with open(found_path, "rb") as f:
         img_bytes = f.read()
@@ -1519,6 +1537,7 @@ def _generate_image_codex(custom_path, prompt, aspect_ratio="1:1", timeout=150, 
         encoding="utf-8",
         errors="replace",
         creationflags=_subprocess_creationflags(),
+        startupinfo=_subprocess_startupinfo(),
             env=_clean_cli_env(),
     )
 
@@ -1719,6 +1738,7 @@ def generate_image(
     aspect_ratio="1:1",
     timeout=120,
     usage_out=None,
+    cancel_event=None,
 ):
     """Generate an image via Antigravity CLI, Codex CLI, OpenRouter, Gemini API, or OpenAI."""
     if provider == "ANTIGRAVITY_CLI":
@@ -1728,6 +1748,7 @@ def generate_image(
             aspect_ratio=aspect_ratio,
             timeout=max(150, timeout),
             usage_out=usage_out,
+            cancel_event=cancel_event,
         )
     if provider == "CODEX_CLI":
         return _generate_image_codex(
@@ -1736,11 +1757,12 @@ def generate_image(
             aspect_ratio=aspect_ratio,
             timeout=max(150, timeout),
             usage_out=usage_out,
+            cancel_event=cancel_event,
         )
     if is_cli_provider(provider):
-        raise RuntimeError("This CLI provider does not support direct image generation. Pick a backup Image Generator (Antigravity, Codex, OpenRouter, OpenAI, or Gemini) in BlendPal Preferences.")
+        raise RuntimeError("This CLI provider does not support direct image generation. Switch to Antigravity CLI, Codex CLI, OpenRouter, OpenAI, or Gemini in CinePal Settings.")
     if provider == "ANTHROPIC":
-        raise RuntimeError("Anthropic does not offer native image generation. Pick a backup Image Generator (Antigravity, Codex, OpenRouter, OpenAI, or Gemini) in BlendPal Preferences.")
+        raise RuntimeError("Anthropic does not offer native image generation. Switch to Antigravity CLI, Codex CLI, OpenRouter, OpenAI, or Gemini in CinePal Settings.")
     if provider == "GEMINI" and not (model or "").strip().lower().startswith("imagen"):
         return _gemini_native_generate_image(
             api_key=api_key,
@@ -1811,7 +1833,7 @@ def _edit_image_antigravity(custom_path, image_path, prompt, aspect_ratio="AUTO"
     """Edit an existing local image via Antigravity CLI's built-in `image-generator` subagent."""
     exe = resolve_cli_binary("ANTIGRAVITY_CLI", custom_path)
     if not exe:
-        raise RuntimeError("Antigravity CLI (agy) not found. Install it or set its path in BlendPal Preferences.")
+        raise RuntimeError("Antigravity CLI (agy) not found. Install it or set its path in CinePal Settings.")
 
     ar_note = f" Preserve exact aspect ratio ({aspect_ratio})." if (aspect_ratio and aspect_ratio != "AUTO") else " Preserve the exact aspect ratio and framing of the input image."
     full_prompt = (
@@ -1837,6 +1859,7 @@ def _edit_image_antigravity(custom_path, image_path, prompt, aspect_ratio="AUTO"
         encoding="utf-8",
         errors="replace",
         creationflags=_subprocess_creationflags(),
+        startupinfo=_subprocess_startupinfo(),
             env=_clean_cli_env(),
     )
     try:

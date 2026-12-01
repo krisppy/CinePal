@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "cinepal_bridge"
-version = "0.1.0"
+version = "0.2.0"
 name = "CinePal Bridge"
 tagline = "1-click Cinema 4D MoGraph-to-Blender bridge over localhost TCP with in-place Alembic reload and material preservation"
 maintainer = "Kris Pruekvimolphan"

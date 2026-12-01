@@ -24,6 +24,7 @@ _SUBMODULES = (
     "modules.prompts",
     "modules.context_c4d",
     "modules.executor",
+    "modules.materials_c4d",
     "modules.bridge_sender",
     "modules.ui_dialog",
 )
