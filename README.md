@@ -31,6 +31,20 @@ No external `pip` installs, no local GPU VRAM overhead, and no monthly plugin su
 
 ---
 
+## Compatibility
+
+| Application | Version | Support Status |
+| :--- | :--- | :--- |
+| **Cinema 4D** | **2023 – 2027** | **Supported** (live-verified on C4D 2027.1.0; Python 3 + defensive `getattr()` fallbacks) |
+| **Cinema 4D** | **R23 – S26** | **Likely compatible** (Python 3; AI UI guidance targets the C4D 2024–2027 layout) |
+| **Cinema 4D** | **S22 / R21 & older** | **Not supported** (requires Python 3; older C4D versions shipped with Python 2.7) |
+| **Blender** | **4.2 LTS – 5.3+** | **Supported** (native Blender Extension; live-verified on Blender 5.3.0) |
+| **Blender** | **4.1 & older** | **Not supported as-is** (packaged in Blender 4.2+ Extension format without legacy `bl_info`) |
+
+> **OS Note:** Developed and live-verified on **Windows**. Core chat, scripting, and bridge features use standard cross-platform Python, while OS-level `Ctrl+Enter` / `Ctrl+C` hotkey helpers currently use Windows `user32` (macOS users can still use the **Send** / **Copy** buttons and right-click copy).
+
+---
+
 ## Installation
 
 ### 1. Cinema 4D Plugin (`cinepal_c4d`)
