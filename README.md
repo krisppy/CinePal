@@ -13,7 +13,7 @@ No external `pip` installs, no local GPU VRAM overhead, and no monthly plugin su
 ## Features
 
 ### Part 1 — CinePal AI Assistant (`cinepal_c4d`)
-- **BlendPal-Style Multi-Model Routing:** Configure separate **Chat**, **Vision**, and **Script / Code** models per provider (or leave overrides blank to fall back to Chat).
+- **[BlendPal](https://github.com/krisppy/BlendPal)-Style Multi-Model Routing:** Configure separate **Chat**, **Vision**, and **Script / Code** models per provider (or leave overrides blank to fall back to Chat).
   - General Q&A & Idea Roller → **Chat Model**
   - Attached Viewport Screenshots → **Vision Model** (one-shot auto-untick)
   - Python / MoGraph Script Generation & **Ask AI to Fix** → **Script / Code Model**
