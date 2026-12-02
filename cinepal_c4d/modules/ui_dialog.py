@@ -9,6 +9,7 @@ Thread-safety model:
 - CinePalDialog.CoreMessage() drains the queue on Cinema 4D's main thread.
 """
 
+from datetime import datetime
 import os
 import queue
 import re
@@ -19,6 +20,7 @@ import c4d  # type: ignore
 
 from . import PLUGIN_ID, __version__
 from . import api_client
+from . import chat_history
 from . import config
 from . import context_c4d
 from . import executor
@@ -32,6 +34,8 @@ ID_GRP_ROOT = 1000
 ID_GRP_HEADER = 1001
 ID_LBL_STATUS_HEADER = 1002
 ID_BTN_SETTINGS = 1003
+ID_BTN_NEW_CHAT = 1008
+ID_BTN_HISTORY = 1009
 
 ID_GRP_METER = 1004
 ID_UA_CHAT_GEM = 1005
@@ -95,9 +99,10 @@ ID_SET_CREDITS_LBL = 2009
 ID_SET_CREDITS_BTN = 2011
 ID_SET_RESPONSE_STYLE = 2012
 ID_SET_FONT_SIZE = 2013
-
+ID_SET_CUSTOM_INSTRUCTIONS = 2014
 ID_SET_AGY_GEM_BAR = 2015
 ID_SET_AGY_3P_BAR = 2016
+ID_SET_PERSONA_TAG = 2017
 
 ID_SET_MODEL_CHAT_GRP = 2030
 ID_SET_MODEL_VISION_GRP = 2031
@@ -154,6 +159,21 @@ ID_MAT_BTN_GEN = 5015
 ID_MAT_BTN_STOP = 5016
 ID_MAT_BTN_APPLY = 5017
 ID_MAT_BTN_CLOSE = 5018
+
+# ---------------------------------------------------------------------------
+# Gadget IDs — Chat History Modal Dialog
+# ---------------------------------------------------------------------------
+ID_HIST_ROOT = 6000
+ID_HIST_SEARCH = 6001
+ID_HIST_BTN_CLEAR_SEARCH = 6002
+ID_HIST_SCROLL = 6003
+ID_HIST_LIST_UA = 6004
+ID_HIST_STATUS = 6005
+ID_HIST_BTN_NEW = 6006
+ID_HIST_BTN_OPEN = 6007
+ID_HIST_BTN_RENAME = 6008
+ID_HIST_BTN_DELETE = 6009
+ID_HIST_BTN_CLOSE = 6010
 
 
 # ---------------------------------------------------------------------------
@@ -1335,6 +1355,7 @@ class ChatViewArea(c4d.gui.GeUserArea):
             cards.append({
                 "role": role,
                 "meta": str(turn.get("meta") or ""),
+                "persona": str(turn.get("persona") or ""),
                 "display_text": display_text,
                 "blocks": laid_blocks,
                 "y0": y,
@@ -1411,7 +1432,9 @@ class ChatViewArea(c4d.gui.GeUserArea):
                         cm.Rect(dx0, dy0, dx1, dy1)
                         hdr_rgb = (158, 184, 209)
                         meta = card.get("meta") or ""
-                        hdr_label = f"CINEPAL  •  {meta}" if meta else "CINEPAL"
+                        persona = card.get("persona") or ""
+                        base_name = f"CINEPAL ({persona})" if persona else "CINEPAL"
+                        hdr_label = f"{base_name}  •  {meta}" if meta else base_name
 
                     copy_lbl = "Copy"
                     cw = max(36, int(round(cm.TextWidth(copy_lbl) / dpr)) + 12)
@@ -1598,7 +1621,9 @@ class ChatViewArea(c4d.gui.GeUserArea):
                 accent_col = None
                 hdr_col = c4d.Vector(0.62, 0.72, 0.82)
                 meta = card.get("meta") or ""
-                hdr_label = f"CINEPAL  •  {meta}" if meta else "CINEPAL"
+                persona = card.get("persona") or ""
+                base_name = f"CINEPAL ({persona})" if persona else "CINEPAL"
+                hdr_label = f"{base_name}  •  {meta}" if meta else base_name
 
             rx0 = margin_x
             rx1 = w - margin_x - 2
@@ -1953,6 +1978,12 @@ class SettingsDialog(c4d.gui.GeDialog):
                 for idx, (_pt, lbl) in enumerate(FONT_SIZE_CHOICES):
                     self.AddChild(ID_SET_FONT_SIZE, idx, lbl)
 
+                self.AddStaticText(0, c4d.BFH_LEFT, name="Custom Instructions:")
+                self.AddEditText(ID_SET_CUSTOM_INSTRUCTIONS, c4d.BFH_SCALEFIT)
+
+                self.AddStaticText(0, c4d.BFH_LEFT, name="Chat Persona Tag:")
+                self.AddEditText(ID_SET_PERSONA_TAG, c4d.BFH_SCALEFIT)
+
                 self.AddStaticText(0, c4d.BFH_LEFT, name="")
                 self.AddButton(ID_SET_TEST_BTN, c4d.BFH_LEFT, name="Test Connection & Fetch Models")
 
@@ -2010,6 +2041,9 @@ class SettingsDialog(c4d.gui.GeDialog):
         font_pts = [p[0] for p in FONT_SIZE_CHOICES]
         font_idx = font_pts.index(cur_font) if cur_font in font_pts else 1
         self.SetInt32(ID_SET_FONT_SIZE, font_idx)
+
+        self.SetString(ID_SET_CUSTOM_INSTRUCTIONS, str(self.cfg.get("custom_instructions") or ""))
+        self.SetString(ID_SET_PERSONA_TAG, str(self.cfg.get("persona_tag") or ""))
         return True
 
     def _active_provider_key(self):
@@ -2426,6 +2460,8 @@ class SettingsDialog(c4d.gui.GeDialog):
             self.cfg["response_style"] = STYLE_KEYS[style_idx] if 0 <= style_idx < len(STYLE_KEYS) else "balanced"
             font_idx = self.GetInt32(ID_SET_FONT_SIZE)
             self.cfg["chat_font_size"] = FONT_SIZE_CHOICES[font_idx][0] if 0 <= font_idx < len(FONT_SIZE_CHOICES) else 14
+            self.cfg["custom_instructions"] = self.GetString(ID_SET_CUSTOM_INSTRUCTIONS).strip()
+            self.cfg["persona_tag"] = self.GetString(ID_SET_PERSONA_TAG).strip()
             config.save_config(self.cfg)
             self.saved = True
             self.Close()
@@ -2438,18 +2474,282 @@ class SettingsDialog(c4d.gui.GeDialog):
         return True
 
 
+class ChatHistoryListArea(c4d.gui.GeUserArea):
+    """Scrollable card list of locally saved CinePal conversations."""
+
+    ROW_H = 54
+    ROW_GAP = 4
+
+    def __init__(self, active_chat_id="", on_select=None, on_open=None):
+        super().__init__()
+        self._active_chat_id = str(active_chat_id or "")
+        self._on_select = on_select
+        self._on_open = on_open
+        self._items = []
+        self._selected_idx = -1
+        self._last_click_time = 0.0
+        self._last_click_idx = -1
+
+    def set_items(self, items, active_chat_id=None, select_id=None):
+        if active_chat_id is not None:
+            self._active_chat_id = str(active_chat_id or "")
+        prev_id = select_id if select_id is not None else self.get_selected_id()
+        self._items = list(items or [])
+        self._selected_idx = 0 if self._items else -1
+        if prev_id:
+            for idx, entry in enumerate(self._items):
+                if entry.get("id") == prev_id:
+                    self._selected_idx = idx
+                    break
+        self.LayoutChanged()
+        self.Redraw()
+
+    def get_selected_entry(self):
+        if 0 <= self._selected_idx < len(self._items):
+            return self._items[self._selected_idx]
+        return None
+
+    def get_selected_id(self):
+        entry = self.get_selected_entry()
+        return str(entry.get("id") or "") if entry else ""
+
+    def GetMinSize(self):
+        count = max(1, len(self._items))
+        total_h = max(220, count * (self.ROW_H + self.ROW_GAP) + 4)
+        return 380, total_h
+
+    def _fit_text(self, text, max_px):
+        s = str(text or "")
+        if max_px <= 12 or self.DrawGetTextWidth(s) <= max_px:
+            return s
+        while len(s) > 4 and self.DrawGetTextWidth(s + "…") > max_px:
+            s = s[:-1]
+        return s.rstrip() + "…"
+
+    def DrawMsg(self, x1, y1, x2, y2, msg):
+        self.OffScreenOn()
+        w = max(self.GetWidth(), 100)
+        h = max(self.GetHeight(), 100)
+        self.DrawSetPen(c4d.Vector(0.13, 0.13, 0.14))
+        self.DrawRectangle(0, 0, w, h)
+
+        try:
+            self.DrawSetFont(c4d.FONT_DEFAULT)
+        except Exception:
+            pass
+
+        if not self._items:
+            self.DrawSetTextCol(c4d.Vector(0.62, 0.65, 0.70), c4d.COLOR_TRANS)
+            empty_txt = "No saved chats match."
+            tw = self.DrawGetTextWidth(empty_txt)
+            self.DrawText(empty_txt, max(12, (w - tw) // 2), 40)
+            return
+
+        y = 2
+        for idx, entry in enumerate(self._items):
+            is_sel = idx == self._selected_idx
+            is_active = entry.get("id") == self._active_chat_id
+            x0, y0, x1_r, y1_r = 2, y, w - 3, y + self.ROW_H
+
+            if is_sel:
+                bg = c4d.Vector(0.16, 0.25, 0.31)
+                border = c4d.Vector(0.27, 0.86, 0.92)
+            elif is_active:
+                bg = c4d.Vector(0.17, 0.20, 0.23)
+                border = c4d.Vector(0.32, 0.55, 0.62)
+            else:
+                bg = c4d.Vector(0.16, 0.16, 0.18)
+                border = c4d.Vector(0.25, 0.25, 0.28)
+
+            self.DrawSetPen(bg)
+            self.DrawRectangle(x0, y0, x1_r, y1_r)
+            self.DrawSetPen(border)
+            self.DrawLine(x0, y0, x1_r, y0)
+            self.DrawLine(x1_r, y0, x1_r, y1_r)
+            self.DrawLine(x1_r, y1_r, x0, y1_r)
+            self.DrawLine(x0, y1_r, x0, y0)
+
+            ts_str = chat_history.format_timestamp_short(entry.get("updated_at", ""))
+            ts_w = self.DrawGetTextWidth(ts_str) if ts_str else 0
+
+            title = str(entry.get("title") or "Untitled")
+            if is_active:
+                title = f"[ACTIVE] {title}"
+            max_title_w = max(60, (x1_r - x0) - ts_w - 24)
+            title_fit = self._fit_text(title, max_title_w)
+
+            self.DrawSetTextCol(c4d.Vector(0.95, 0.96, 0.98), c4d.COLOR_TRANS)
+            self.DrawText(title_fit, x0 + 10, y0 + 8)
+
+            if ts_str:
+                self.DrawSetTextCol(c4d.Vector(0.55, 0.78, 0.86), c4d.COLOR_TRANS)
+                self.DrawText(ts_str, x1_r - ts_w - 10, y0 + 8)
+
+            cnt = int(entry.get("message_count") or 0)
+            preview = str(entry.get("preview") or "").strip()
+            sub = f"{cnt} msg{'s' if cnt != 1 else ''}"
+            if preview:
+                sub += f" · {preview}"
+            sub_fit = self._fit_text(sub, max(60, (x1_r - x0) - 20))
+            self.DrawSetTextCol(c4d.Vector(0.64, 0.67, 0.72), c4d.COLOR_TRANS)
+            self.DrawText(sub_fit, x0 + 10, y0 + 29)
+
+            y += self.ROW_H + self.ROW_GAP
+
+    def InputEvent(self, msg):
+        if msg.GetId() != c4d.BFM_INPUT:
+            return False
+        if msg.GetInt32(c4d.BFM_INPUT_DEVICE) != c4d.BFM_INPUT_MOUSE:
+            return False
+        if msg.GetInt32(c4d.BFM_INPUT_CHANNEL) != c4d.BFM_INPUT_MOUSELEFT:
+            return False
+
+        pos = self.Global2Local()
+        my = int(msg.GetInt32(c4d.BFM_INPUT_Y)) + int(pos.get("y", 0))
+        row_step = self.ROW_H + self.ROW_GAP
+        idx = (my - 2) // row_step
+        if not (0 <= idx < len(self._items)):
+            return True
+
+        now = time.monotonic()
+        is_dbl = bool(msg.GetInt32(c4d.BFM_INPUT_DOUBLECLICK)) or (
+            idx == self._last_click_idx and (now - self._last_click_time) < 0.35
+        )
+        self._last_click_time = now
+        self._last_click_idx = idx
+
+        self._selected_idx = idx
+        self.Redraw()
+        if self._on_select:
+            self._on_select(self.get_selected_entry())
+        if is_dbl and self._on_open:
+            self._on_open(self.get_selected_id())
+        return True
+
+
+class ChatHistoryDialog(c4d.gui.GeDialog):
+    """Modal local chat history browser with search, open, rename, delete, and + New Chat."""
+
+    def __init__(self, active_chat_id=""):
+        super().__init__()
+        self.active_chat_id = str(active_chat_id or "")
+        self.selected_chat_id = ""
+        self.start_new_chat = False
+        self.deleted_active_chat = False
+        self._list_ua = ChatHistoryListArea(
+            active_chat_id=self.active_chat_id,
+            on_select=lambda _entry: self._update_buttons(),
+            on_open=self._open_by_id,
+        )
+
+    def CreateLayout(self):
+        self.SetTitle("CinePal — Chat History")
+        if self.GroupBegin(ID_HIST_ROOT, c4d.BFH_SCALEFIT | c4d.BFV_SCALEFIT, cols=1, rows=0):
+            self.GroupBorderSpace(10, 10, 10, 10)
+
+            if self.GroupBegin(6020, c4d.BFH_SCALEFIT, cols=2, rows=0):
+                self.AddEditText(ID_HIST_SEARCH, c4d.BFH_SCALEFIT)
+                self.AddButton(ID_HIST_BTN_CLEAR_SEARCH, c4d.BFH_RIGHT, initw=64, name="Clear")
+                self.GroupEnd()
+
+            scroll_flags = getattr(c4d, "SCROLLGROUP_VERT", 1) | getattr(c4d, "SCROLLGROUP_AUTOVERT", 0)
+            if self.ScrollGroupBegin(ID_HIST_SCROLL, c4d.BFH_SCALEFIT | c4d.BFV_SCALEFIT, scroll_flags, initw=0, inith=280):
+                self.AddUserArea(ID_HIST_LIST_UA, c4d.BFH_SCALEFIT | c4d.BFV_TOP, initw=380, inith=260)
+                self.AttachUserArea(self._list_ua, ID_HIST_LIST_UA)
+                self.GroupEnd()
+
+            self.AddStaticText(ID_HIST_STATUS, c4d.BFH_SCALEFIT, name="")
+
+            if self.GroupBegin(6021, c4d.BFH_SCALEFIT, cols=5, rows=0):
+                self.AddButton(ID_HIST_BTN_NEW, c4d.BFH_LEFT, initw=92, name="+ New Chat")
+                self.AddButton(ID_HIST_BTN_OPEN, c4d.BFH_SCALEFIT, name="Open")
+                self.AddButton(ID_HIST_BTN_RENAME, c4d.BFH_RIGHT, initw=76, name="Rename")
+                self.AddButton(ID_HIST_BTN_DELETE, c4d.BFH_RIGHT, initw=72, name="Delete")
+                self.AddButton(ID_HIST_BTN_CLOSE, c4d.BFH_RIGHT, initw=70, name="Close")
+                self.GroupEnd()
+
+            self.GroupEnd()
+        return True
+
+    def InitValues(self):
+        self.SetString(ID_HIST_SEARCH, "")
+        self._refresh_list(select_id=self.active_chat_id)
+        return True
+
+    def _refresh_list(self, select_id=None):
+        query = self.GetString(ID_HIST_SEARCH).strip()
+        items = chat_history.list_chats(query=query)
+        self._list_ua.set_items(items, active_chat_id=self.active_chat_id, select_id=select_id)
+        self.LayoutChanged(ID_HIST_SCROLL)
+        folder = chat_history.get_chats_dir()
+        self.SetString(ID_HIST_STATUS, f"{len(items)} chat(s) · {folder}")
+        self._update_buttons()
+
+    def _update_buttons(self):
+        has_sel = self._list_ua.get_selected_entry() is not None
+        self.Enable(ID_HIST_BTN_OPEN, has_sel)
+        self.Enable(ID_HIST_BTN_RENAME, has_sel)
+        self.Enable(ID_HIST_BTN_DELETE, has_sel)
+
+    def _open_by_id(self, chat_id):
+        if chat_id:
+            self.selected_chat_id = chat_id
+            self.Close()
+
+    def Command(self, cid, msg):
+        if cid == ID_HIST_SEARCH:
+            self._refresh_list()
+            return True
+        if cid == ID_HIST_BTN_CLEAR_SEARCH:
+            self.SetString(ID_HIST_SEARCH, "")
+            self._refresh_list()
+            return True
+        if cid == ID_HIST_BTN_NEW:
+            self.start_new_chat = True
+            self.Close()
+            return True
+        if cid == ID_HIST_BTN_OPEN:
+            self._open_by_id(self._list_ua.get_selected_id())
+            return True
+        if cid == ID_HIST_BTN_RENAME:
+            entry = self._list_ua.get_selected_entry()
+            if entry:
+                new_title = c4d.gui.InputDialog("Rename chat:", entry.get("title") or "")
+                if new_title and new_title.strip():
+                    chat_history.rename_chat(entry["id"], new_title.strip())
+                    self._refresh_list(select_id=entry["id"])
+            return True
+        if cid == ID_HIST_BTN_DELETE:
+            entry = self._list_ua.get_selected_entry()
+            if entry:
+                title = entry.get("title") or "this chat"
+                if c4d.gui.QuestionDialog(f'Delete saved chat "{title}"?'):
+                    if chat_history.delete_chat(entry["id"]):
+                        if entry["id"] == self.active_chat_id:
+                            self.deleted_active_chat = True
+                        self._refresh_list(select_id="")
+            return True
+        if cid == ID_HIST_BTN_CLOSE:
+            self.Close()
+            return True
+        return True
+
+
 class CinePalDialog(c4d.gui.GeDialog):
     """Main dockable CinePal AI Assistant & Material Generator panel."""
 
     def __init__(self):
         super().__init__()
         self.cfg = config.load_config()
+        self._active_chat = chat_history.new_chat()
+        self._chat_persisted = False
         self.history = []  # list of {"role": "user"|"assistant", "text": str}
         self._streaming = False
         self._cancel_event = threading.Event()
         self._ui_queue = queue.Queue()
         self._stream_buffer = ""
         self._active_turn_meta = ""
+        self._active_turn_persona = ""
         self._last_python_code = ""
         self._last_assistant_raw = ""
         self._last_traceback = ""
@@ -2465,6 +2765,11 @@ class CinePalDialog(c4d.gui.GeDialog):
             on_status=lambda s: self.SetString(ID_LBL_AI_STATUS, s),
             on_run_code=self._run_code_block,
         )
+        last_id = str(self.cfg.get("last_chat_id") or "").strip()
+        if last_id:
+            loaded = chat_history.load_chat(last_id)
+            if loaded is not None:
+                self._load_chat_into_state(loaded)
 
     # ------------------------------------------------------------------
     # Layout & Initialisation
@@ -2476,9 +2781,11 @@ class CinePalDialog(c4d.gui.GeDialog):
             self.GroupBorderSpace(8, 8, 8, 8)
 
             # Header row
-            if self.GroupBegin(ID_GRP_HEADER, c4d.BFH_SCALEFIT, cols=2, rows=0):
+            if self.GroupBegin(ID_GRP_HEADER, c4d.BFH_SCALEFIT, cols=4, rows=0):
                 self.AddStaticText(ID_LBL_STATUS_HEADER, c4d.BFH_SCALEFIT, name="CinePal AI")
-                self.AddButton(ID_BTN_SETTINGS, c4d.BFH_RIGHT, initw=95, name="Settings...")
+                self.AddButton(ID_BTN_NEW_CHAT, c4d.BFH_RIGHT, initw=54, name="+ New")
+                self.AddButton(ID_BTN_HISTORY, c4d.BFH_RIGHT, initw=72, name="History...")
+                self.AddButton(ID_BTN_SETTINGS, c4d.BFH_RIGHT, initw=78, name="Settings...")
                 self.GroupEnd()
 
             # Live Quota / Balance bars
@@ -2665,6 +2972,8 @@ class CinePalDialog(c4d.gui.GeDialog):
         self._chat_tp_bar.set_single_banner("—", frac=-1.0)
 
     def _refresh_button_states(self):
+        self.Enable(ID_BTN_NEW_CHAT, not self._streaming)
+        self.Enable(ID_BTN_HISTORY, not self._streaming)
         self.Enable(ID_BTN_SEND, not self._streaming)
         self.Enable(ID_BTN_STOP, self._streaming)
         self.Enable(ID_BTN_RUN_SCRIPT, (not self._streaming) and bool(self._last_python_code))
@@ -2672,6 +2981,106 @@ class CinePalDialog(c4d.gui.GeDialog):
         self.Enable(ID_BTN_COPY_LAST, bool(self._last_assistant_raw))
         self.Enable(ID_BTN_AI_MATERIAL, not self._streaming)
         self.Enable(ID_BTN_ROLL_IDEAS, not self._streaming)
+
+    def _sync_last_script_from_history(self):
+        self._last_assistant_raw = ""
+        self._last_python_code = ""
+        self._last_traceback = ""
+        for turn in reversed(self.history):
+            if str(turn.get("role") or "").lower() != "assistant":
+                continue
+            meta = str(turn.get("meta") or "")
+            if meta in ("Script Runner", "Script Error", "AI Material"):
+                continue
+            txt = str(turn.get("text") or "")
+            if not self._last_assistant_raw and txt:
+                self._last_assistant_raw = txt
+            if not self._last_python_code and txt:
+                code = executor.extract_last_python_block(txt)
+                if code:
+                    self._last_python_code = code
+            if self._last_assistant_raw and self._last_python_code:
+                break
+
+    def _load_chat_into_state(self, chat_dict):
+        self._active_chat = chat_dict
+        self._chat_persisted = True
+        self.history = list(chat_dict.get("messages") or [])
+        self._stream_buffer = ""
+        self._sync_last_script_from_history()
+
+    def _persist_active_chat(self):
+        self._active_chat["messages"] = list(self.history)
+        chat_history.save_chat(self._active_chat)
+        self._chat_persisted = True
+        if self.cfg.get("last_chat_id") != self._active_chat["id"]:
+            self.cfg["last_chat_id"] = self._active_chat["id"]
+            try:
+                config.save_config(self.cfg)
+            except Exception:
+                pass
+
+    def _start_new_chat(self, status_msg="New chat started"):
+        if self._streaming:
+            return
+        if self.history:
+            self._persist_active_chat()
+        self._active_chat = chat_history.new_chat()
+        self._chat_persisted = False
+        self.history.clear()
+        self._stream_buffer = ""
+        self._last_python_code = ""
+        self._last_assistant_raw = ""
+        self._last_traceback = ""
+        if self.cfg.get("last_chat_id"):
+            self.cfg["last_chat_id"] = ""
+            try:
+                config.save_config(self.cfg)
+            except Exception:
+                pass
+        self.SetString(ID_LBL_AI_STATUS, status_msg)
+        self._refresh_button_states()
+        self._render_transcript(scroll_to_bottom=False)
+
+    def _open_history(self):
+        if self._streaming:
+            return
+        if self.history:
+            self._persist_active_chat()
+        dlg = ChatHistoryDialog(active_chat_id=self._active_chat.get("id", ""))
+        dlg.Open(c4d.DLG_TYPE_MODAL_RESIZEABLE, defaultw=500, defaulth=460)
+        if dlg.start_new_chat:
+            self._start_new_chat("New chat started")
+            return
+        if dlg.selected_chat_id:
+            loaded = chat_history.load_chat(dlg.selected_chat_id)
+            if loaded is not None:
+                self._load_chat_into_state(loaded)
+                self.cfg["last_chat_id"] = loaded["id"]
+                try:
+                    config.save_config(self.cfg)
+                except Exception:
+                    pass
+                self.SetString(ID_LBL_AI_STATUS, f"Loaded: {loaded.get('title', 'Chat')[:36]}")
+                self._refresh_button_states()
+                self._render_transcript(scroll_to_bottom=True)
+                return
+        if dlg.deleted_active_chat:
+            self._active_chat = chat_history.new_chat()
+            self._chat_persisted = False
+            self.history.clear()
+            self._stream_buffer = ""
+            self._last_python_code = ""
+            self._last_assistant_raw = ""
+            self._last_traceback = ""
+            self.cfg["last_chat_id"] = ""
+            try:
+                config.save_config(self.cfg)
+            except Exception:
+                pass
+            self.SetString(ID_LBL_AI_STATUS, "Active chat deleted — started new chat")
+            self._refresh_button_states()
+            self._render_transcript(scroll_to_bottom=False)
 
     def _render_transcript(self, scroll_to_bottom=True):
         if not self.history and not self._stream_buffer:
@@ -2690,6 +3099,7 @@ class CinePalDialog(c4d.gui.GeDialog):
                 turns.append({
                     "role": "assistant",
                     "meta": self._active_turn_meta,
+                    "persona": self._active_turn_persona,
                     "text": self._stream_buffer or placeholder,
                 })
 
@@ -2784,10 +3194,17 @@ class CinePalDialog(c4d.gui.GeDialog):
             return
 
         resp_style = str(self.cfg.get("response_style") or "balanced").lower()
-        sys_msg = prompts.build_system_message(scene_ctx, response_style=resp_style)
+        custom_inst = str(self.cfg.get("custom_instructions") or "").strip()
+        sys_msg = prompts.build_system_message(scene_ctx, response_style=resp_style, custom_instructions=custom_inst)
         clean_messages = [{"role": "system", "content": sys_msg}]
-        for turn in self.history[-10:]:
-            clean_messages.append({"role": turn["role"], "content": turn["text"]})
+        chat_turns = [
+            {"role": turn["role"], "content": turn["text"]}
+            for turn in self.history
+            if str(turn.get("role") or "").lower() in ("user", "assistant")
+            and str(turn.get("meta") or "") not in ("Script Runner", "Script Error", "AI Material")
+        ]
+        for turn in chat_turns[-10:]:
+            clean_messages.append(turn)
 
         if vp_data_url:
             user_msg = {
@@ -2806,11 +3223,17 @@ class CinePalDialog(c4d.gui.GeDialog):
         else:
             first_messages = clean_messages
 
-        self.history.append({"role": "user", "text": user_text})
+        self.history.append({
+            "role": "user",
+            "text": user_text,
+            "timestamp": datetime.now().isoformat(timespec="seconds"),
+        })
+        self._persist_active_chat()
         self.SetString(ID_TXT_PROMPT, "")
         self._streaming = True
         self._stream_buffer = ""
         self._active_turn_meta = f"{role_label} · {model}"
+        self._active_turn_persona = config.get_active_persona_tag(self.cfg)
         self._last_traceback = ""
         self._cancel_event.clear()
         self.SetString(ID_LBL_AI_STATUS, f"Thinking [{role_label}: {model}]...")
@@ -2904,12 +3327,24 @@ class CinePalDialog(c4d.gui.GeDialog):
             msg = "Script executed successfully (Ctrl+Z to undo)."
             if out_text:
                 msg += f"\nOutput:\n{out_text}"
-            self.history.append({"role": "assistant", "meta": "Script Runner", "text": msg})
+            self.history.append({
+                "role": "assistant",
+                "meta": "Script Runner",
+                "text": msg,
+                "timestamp": datetime.now().isoformat(timespec="seconds"),
+            })
             self.SetString(ID_LBL_AI_STATUS, "Script ran (Undoable)")
         else:
             self._last_traceback = tb_text
-            self.history.append({"role": "assistant", "meta": "Script Error", "text": tb_text})
+            self.history.append({
+                "role": "assistant",
+                "meta": "Script Error",
+                "text": tb_text,
+                "timestamp": datetime.now().isoformat(timespec="seconds"),
+            })
             self.SetString(ID_LBL_AI_STATUS, "Script error — click Ask AI to Fix")
+        if self._chat_persisted or self.history:
+            self._persist_active_chat()
         self._refresh_button_states()
         self._render_transcript(scroll_to_bottom=True)
 
@@ -2986,7 +3421,9 @@ class CinePalDialog(c4d.gui.GeDialog):
                 "role": "assistant",
                 "meta": "AI Material",
                 "text": dlg.created_summary,
+                "timestamp": datetime.now().isoformat(timespec="seconds"),
             })
+            self._persist_active_chat()
             self.SetString(ID_LBL_AI_STATUS, "AI Material created (Ctrl+Z to undo)")
             self._render_transcript(scroll_to_bottom=True)
 
@@ -2994,6 +3431,14 @@ class CinePalDialog(c4d.gui.GeDialog):
     # C4D Event Handlers (Main Thread)
     # ------------------------------------------------------------------
     def Command(self, cid, msg):
+        if cid == ID_BTN_NEW_CHAT:
+            self._start_new_chat("New chat started")
+            return True
+
+        if cid == ID_BTN_HISTORY:
+            self._open_history()
+            return True
+
         if cid == ID_BTN_SETTINGS:
             prev_prov, prev_url, prev_key, _prev_model = config.get_active_provider_settings(self.cfg)
             dlg = SettingsDialog(self.cfg, cached_meter=self._cached_meter)
@@ -3034,15 +3479,7 @@ class CinePalDialog(c4d.gui.GeDialog):
             return True
 
         if cid == ID_BTN_CLEAR:
-            if not self._streaming:
-                self.history.clear()
-                self._stream_buffer = ""
-                self._last_python_code = ""
-                self._last_assistant_raw = ""
-                self._last_traceback = ""
-                self.SetString(ID_LBL_AI_STATUS, "Cleared")
-                self._refresh_button_states()
-                self._render_transcript(scroll_to_bottom=False)
+            self._start_new_chat("Cleared (previous chat saved in History)")
             return True
 
         if cid == ID_BTN_COPY_LAST:
@@ -3114,14 +3551,29 @@ class CinePalDialog(c4d.gui.GeDialog):
                     final_text = (full_text or self._stream_buffer or "").strip()
                     self._stream_buffer = ""
                     turn_meta = self._active_turn_meta
+                    turn_persona = self._active_turn_persona
                     if ok:
-                        self.history.append({"role": "assistant", "meta": turn_meta, "text": final_text})
+                        self.history.append({
+                            "role": "assistant",
+                            "meta": turn_meta,
+                            "persona": turn_persona,
+                            "text": final_text,
+                            "timestamp": datetime.now().isoformat(timespec="seconds"),
+                        })
                         self._last_assistant_raw = final_text
                         self._last_python_code = executor.extract_last_python_block(final_text)
+                        self._persist_active_chat()
                         self.SetString(ID_LBL_AI_STATUS, f"Ready ({turn_meta})" if turn_meta else "Ready")
                         self._refresh_meter_async(quiet=True)
                     else:
-                        self.history.append({"role": "assistant", "meta": turn_meta, "text": f"[Error]\n{final_text}"})
+                        self.history.append({
+                            "role": "assistant",
+                            "meta": turn_meta,
+                            "persona": turn_persona,
+                            "text": f"[Error]\n{final_text}",
+                            "timestamp": datetime.now().isoformat(timespec="seconds"),
+                        })
+                        self._persist_active_chat()
                         self.SetString(ID_LBL_AI_STATUS, "Request failed")
                     self._refresh_button_states()
                     updated = True

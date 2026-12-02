@@ -71,11 +71,14 @@ Core Context & Rules:
 8. Tone & Language: Clear, practical US English. Skip filler and get straight to the solution."""
 
 
-def build_system_message(scene_context_text="", response_style="balanced"):
-    """Combine the base CinePal system prompt, response style, and optional live scene context."""
+def build_system_message(scene_context_text="", response_style="balanced", custom_instructions=""):
+    """Combine the base CinePal system prompt, response style, custom instructions, and optional live scene context."""
     style_key = str(response_style or "balanced").lower()
     style_line = RESPONSE_STYLE_INSTRUCTIONS.get(style_key, RESPONSE_STYLE_INSTRUCTIONS["balanced"])
     parts = [SYSTEM_PROMPT, style_line]
+    ci = str(custom_instructions or "").strip()
+    if ci:
+        parts.append(f"User's custom instructions: {ci}")
     if scene_context_text and scene_context_text.strip():
         parts.append("=== ACTIVE CINEMA 4D SCENE CONTEXT ===\n" + scene_context_text.strip())
     return "\n\n".join(parts)

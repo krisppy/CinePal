@@ -8,6 +8,7 @@ preferences directory.
 import copy
 import json
 import os
+import re
 import tempfile
 
 PROVIDERS = [
@@ -111,8 +112,12 @@ def default_config():
         },
         "attach_scene_context": True,
         "attach_viewport": False,
+        "route_mode": "auto",          # "auto" | "chat" | "script"
         "response_style": "balanced",  # "concise" | "balanced" | "detailed"
         "chat_font_size": 14,          # 0=Default (C4D UI), 14, 15, 17 pt
+        "custom_instructions": "",
+        "persona_tag": "",
+        "last_chat_id": "",
         "bridge_host": "127.0.0.1",
         "bridge_port": 19895,
         "bridge_export_dir": default_bridge_dir(),
@@ -249,3 +254,51 @@ def get_model_for_task(cfg, task="chat"):
     if t in ("code", "script"):
         return provider, base_url, api_key, (models["code"] or chat_m), "Script"
     return provider, base_url, api_key, chat_m, "Chat"
+
+
+_RE_PERSONA_STYLE = re.compile(
+    r"\bin\s+(?:a\s+|an\s+|the\s+)?(.+?)\s+(?:style|mode|voice|tone|persona)\b",
+    re.IGNORECASE,
+)
+_RE_PERSONA_LIKE = re.compile(
+    r"\b(?:reply|respond|talk|speak|act|answer|write)\s+(?:like|as)\s+(?:a\s+|an\s+|the\s+)?([^,\.\-\n;]+)",
+    re.IGNORECASE,
+)
+_RE_PERSONA_CUT = re.compile(
+    r"\b(?:inspecting|narrating|treating|sailing|reviewing|teaching|analyzing|motivating|talking|speaking|explaining|guiding|helping|who|that|from|with|about|while|when)\b.*$",
+    re.IGNORECASE,
+)
+
+
+def get_active_persona_tag(cfg):
+    """Return the active persona label for chat headers, e.g. 'Snoop Dogg' -> 'CINEPAL (Snoop Dogg)'."""
+    if not isinstance(cfg, dict):
+        return ""
+    explicit = str(cfg.get("persona_tag") or "").strip()
+    if explicit:
+        return explicit[:28]
+
+    ci = str(cfg.get("custom_instructions") or "").strip()
+    if not ci:
+        return ""
+
+    candidate = ""
+    m = _RE_PERSONA_STYLE.search(ci)
+    if m:
+        candidate = m.group(1)
+    else:
+        m = _RE_PERSONA_LIKE.search(ci)
+        if m:
+            candidate = m.group(1)
+
+    if not candidate:
+        return ""
+
+    candidate = _RE_PERSONA_CUT.sub("", candidate).strip(" \t\r\n'\"-:,.;()")
+    candidate = re.sub(r"\s+(?:style|mode|voice|tone|persona)$", "", candidate, flags=re.IGNORECASE).strip()
+    words = candidate.split()
+    if not words or len(words) > 4:
+        return ""
+    if candidate.islower():
+        candidate = " ".join(w.capitalize() for w in words)
+    return candidate[:28]

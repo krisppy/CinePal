@@ -20,6 +20,7 @@ import c4d  # type: ignore
 _SUBMODULES = (
     "modules",
     "modules.config",
+    "modules.chat_history",
     "modules.api_client",
     "modules.prompts",
     "modules.context_c4d",

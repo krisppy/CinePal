@@ -13,6 +13,8 @@ No external `pip` installs, no local GPU VRAM overhead, and no monthly plugin su
 ## Features
 
 ### CinePal AI Assistant (`cinepal_c4d`)
+- **Local Multi-Chat History (`+ New` & `History...`):** Start fresh conversations anytime without losing previous threads. All chats are stored locally as JSON in `<C4D Prefs>/cinepal_chats/` (no cloud needed) with live search, custom rename, delete, preserved model badges, and runnable Python code blocks.
+- **Custom Instructions & Chat Persona Tag:** Set persistent style, tone, or workflow rules in **Settings**, with automatic or custom persona badge labeling on chat cards (e.g., `CINEPAL (Persona)`).
 - **Chat-First Smart Routing (`Auto / Chat / Script`):** Configure separate **Chat**, **Vision**, and **Script / Code** models per provider (or leave overrides blank to fall back to Chat), plus a **dedicated Image Generator provider** override (e.g., use Antigravity CLI for Chat/Script/Vision while routing AI Material textures through OpenRouter, OpenAI, or Gemini).
   - **Auto (Chat-First Handoff):** Answers general Q&A, learning questions (including *"no python code"*), and Idea Roller directly on your **Chat Model** — and automatically hands off to your **Script / Code Model** only when the Chat model detects you actually want runnable Python code (`<HANDOFF:SCRIPT>`).
   - **Manual Override (`Chat` / `Script`):** Switch the mode dropdown next to **Send** whenever you want to force a specific role.
@@ -50,7 +52,7 @@ No external `pip` installs, no local GPU VRAM overhead, and no monthly plugin su
 
 ## Installation
 
-1. Download `cinepal-c4d-v0.3.0.zip` from the [Releases](https://github.com/krisppy/CinePal/releases) page (or clone this repo) and extract the `cinepal_c4d` folder.
+1. Download `cinepal-c4d-v0.4.0.zip` from the [Releases](https://github.com/krisppy/CinePal/releases) page (or clone this repo) and extract the `cinepal_c4d` folder.
 2. Open **Cinema 4D (2024–2027)** and go to **Edit → Preferences → Plugins → Search Paths**.
 3. Click **Add Folder...** and select the `cinepal_c4d` folder, then restart Cinema 4D.
 4. Open **Extensions → CinePal**, dock the panel in your layout, click **Settings...**, and configure your provider/models.
@@ -69,6 +71,7 @@ CinePal/
     ├── cinepal.pyp                 # CommandData entry point & hot-reload handler
     └── modules/
         ├── api_client.py           # Zero-dependency cloud API + CLI client
+        ├── chat_history.py         # Local JSON multi-chat history persistence
         ├── config.py               # Persistent JSON settings + multi-model routing
         ├── context_c4d.py          # Scene/MoGraph context & viewport PNG capture
         ├── executor.py             # Undoable Python runner + traceback capture
