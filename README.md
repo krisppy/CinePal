@@ -93,6 +93,13 @@ CinePal/
 
 ---
 
+## Support, Feedback & Discussions
+
+- **Bug Reports & Feature Requests:** Open a structured report in **[Issues](https://github.com/krisppy/CinePal/issues/new/choose)**.
+- **Questions, Ideas & Show and Tell:** Join the community in **[Discussions](https://github.com/krisppy/CinePal/discussions)**.
+
+---
+
 ## License
 
 Released under the **GNU General Public License v3.0 (GPL-3.0-or-later)**. See [LICENSE](LICENSE) for details.
