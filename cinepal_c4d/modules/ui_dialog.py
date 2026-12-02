@@ -19,7 +19,6 @@ import c4d  # type: ignore
 
 from . import PLUGIN_ID, __version__
 from . import api_client
-from . import bridge_sender
 from . import config
 from . import context_c4d
 from . import executor
@@ -58,30 +57,15 @@ ID_TXT_PROMPT = 1040
 ID_GRP_PROMPT_BTNS = 1041
 ID_BTN_SEND = 1042
 ID_BTN_CLEAR = 1043
+ID_CMB_ROUTE_MODE = 1120
 
 ID_LBL_AI_STATUS = 1045
 
-ID_GRP_BRIDGE = 1100
-ID_GRP_BRIDGE_OPTS = 1101
-ID_CMB_SCOPE = 1102
-ID_CMB_FORMAT = 1103
-ID_CMB_RANGE = 1104
-
-ID_GRP_BRIDGE_ACT = 1110
-ID_BTN_SEND_BLENDER = 1111
-ID_BTN_PING_BLENDER = 1112
-ID_LBL_BRIDGE_STATUS = 1113
-
-# Dropdown value IDs
-SCOPE_SELECTED = 0
-SCOPE_SCENE = 1
-
-FMT_ABC = 0
-FMT_USDC = 1
-
-RANGE_PREVIEW = 0
-RANGE_TIMELINE = 1
-RANGE_CURRENT = 2
+# Route mode dropdown IDs
+ROUTE_AUTO = 0
+ROUTE_CHAT = 1
+ROUTE_SCRIPT = 2
+_ROUTE_KEYS = ("auto", "chat", "script")
 
 STYLE_KEYS = ("concise", "balanced", "detailed")
 FONT_SIZE_CHOICES = [
@@ -128,11 +112,6 @@ ID_SET_IMAGE_PICKER = 2039
 ID_SET_IMAGE_PROVIDER = 2040
 ID_SET_IMAGE_API_KEY = 2041
 ID_SET_IMAGE_FETCH_BTN = 2042
-
-ID_SET_BRIDGE_HOST = 2020
-ID_SET_BRIDGE_PORT = 2021
-ID_SET_BRIDGE_DIR = 2022
-ID_SET_BRIDGE_SCALE = 2023
 
 ID_SET_SAVE = 2050
 ID_SET_CANCEL = 2051
@@ -182,20 +161,22 @@ ID_MAT_BTN_CLOSE = 5018
 # ---------------------------------------------------------------------------
 _CODE_SPLIT_RE = re.compile(r"(```[\s\S]*?```)", re.MULTILINE)
 _TABLE_SEP_RE = re.compile(r"^\s*\|?(?:\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?\s*$")
-_RE_SCRIPT_INTENT = re.compile(
-    r"(?:\b(?:python|script|scripting|code|coding|runnable|c4d\.|baseobject|basedocument|inexcludedata|"
-    r"traceback|baseexception|attributeerror|typeerror|keyerror|nameerror|syntaxerror|runtimeerror|valueerror)\b"
-    r"|\b(?:write|generate|create|build|make|give\s+me|fix|debug|refactor|update)\b.{0,40}\b(?:python|script|code|macro|plugin)\b"
-    r"|\b(?:script|code)\s+(?:is\s+|has\s+)?(?:an?\s+)?(?:error|err|broken|failed|failing|bug|crash\w*|not\s+work\w*)\b)",
-    re.IGNORECASE | re.DOTALL,
+_HANDOFF_TOKEN = "<HANDOFF:SCRIPT>"
+_HANDOFF_SYSTEM_ADDON = (
+    "\n\nROUTING RULE: You are the fast Chat model. A dedicated Script model is configured for writing Cinema 4D Python code.\n"
+    "If the user genuinely wants you to write, generate, or fix a runnable Cinema 4D Python script "
+    '(and did NOT say "no code", "no python", "no script", or ask for an explanation/learning steps only), '
+    "reply ONLY with the exact token <HANDOFF:SCRIPT> and nothing else.\n"
+    "Otherwise, answer the user directly with NO handoff token."
 )
 
 
-def _is_scripting_prompt(prompt):
-    """Detect when a CinePal chat prompt asks to write/fix C4D Python code so it routes to code_model."""
-    if not prompt:
+def is_script_handoff(text):
+    """Return True when the Chat model emitted the <HANDOFF:SCRIPT> routing token."""
+    if not text:
         return False
-    return bool(_RE_SCRIPT_INTENT.search(prompt))
+    cleaned = str(text).strip().strip("`").strip()
+    return cleaned.upper().startswith(_HANDOFF_TOKEN)
 
 
 def format_chat_plain_text(text):
@@ -1887,7 +1868,7 @@ class ChatViewArea(c4d.gui.GeUserArea):
 
 
 class SettingsDialog(c4d.gui.GeDialog):
-    """Modal configuration dialog for AI provider credentials, quotas, and Bridge settings."""
+    """Modal configuration dialog for AI provider credentials, quotas, and chat preferences."""
 
     def __init__(self, cfg, cached_meter=None):
         super().__init__()
@@ -1999,23 +1980,6 @@ class SettingsDialog(c4d.gui.GeDialog):
                     self.GroupEnd()
                 self.GroupEnd()
 
-            if self.GroupBegin(2019, c4d.BFH_SCALEFIT, cols=2, rows=0, title="C4D -> Blender Bridge"):
-                self.GroupBorder(c4d.BORDER_GROUP_IN)
-                self.GroupBorderSpace(8, 8, 8, 8)
-
-                self.AddStaticText(0, c4d.BFH_LEFT, name="Bridge Host:")
-                self.AddEditText(ID_SET_BRIDGE_HOST, c4d.BFH_SCALEFIT)
-
-                self.AddStaticText(0, c4d.BFH_LEFT, name="Bridge Port:")
-                self.AddEditNumberArrows(ID_SET_BRIDGE_PORT, c4d.BFH_LEFT, initw=120)
-
-                self.AddStaticText(0, c4d.BFH_LEFT, name="Export Folder:")
-                self.AddEditText(ID_SET_BRIDGE_DIR, c4d.BFH_SCALEFIT)
-
-                self.AddStaticText(0, c4d.BFH_LEFT, name="Scale Factor (cm->m):")
-                self.AddEditNumberArrows(ID_SET_BRIDGE_SCALE, c4d.BFH_LEFT, initw=120)
-                self.GroupEnd()
-
             if self.GroupBegin(2049, c4d.BFH_RIGHT, cols=2, rows=0):
                 self.AddButton(ID_SET_CANCEL, c4d.BFH_RIGHT, initw=90, name="Cancel")
                 self.AddButton(ID_SET_SAVE, c4d.BFH_RIGHT, initw=110, name="Save Settings")
@@ -2046,11 +2010,6 @@ class SettingsDialog(c4d.gui.GeDialog):
         font_pts = [p[0] for p in FONT_SIZE_CHOICES]
         font_idx = font_pts.index(cur_font) if cur_font in font_pts else 1
         self.SetInt32(ID_SET_FONT_SIZE, font_idx)
-
-        self.SetString(ID_SET_BRIDGE_HOST, str(self.cfg.get("bridge_host") or "127.0.0.1"))
-        self.SetInt32(ID_SET_BRIDGE_PORT, int(self.cfg.get("bridge_port") or 19895), min=1024, max=65535)
-        self.SetString(ID_SET_BRIDGE_DIR, str(self.cfg.get("bridge_export_dir") or config.default_bridge_dir()))
-        self.SetFloat(ID_SET_BRIDGE_SCALE, float(self.cfg.get("bridge_scale_factor") or 0.01), min=0.0001, max=100.0, step=0.01)
         return True
 
     def _active_provider_key(self):
@@ -2467,10 +2426,6 @@ class SettingsDialog(c4d.gui.GeDialog):
             self.cfg["response_style"] = STYLE_KEYS[style_idx] if 0 <= style_idx < len(STYLE_KEYS) else "balanced"
             font_idx = self.GetInt32(ID_SET_FONT_SIZE)
             self.cfg["chat_font_size"] = FONT_SIZE_CHOICES[font_idx][0] if 0 <= font_idx < len(FONT_SIZE_CHOICES) else 14
-            self.cfg["bridge_host"] = self.GetString(ID_SET_BRIDGE_HOST).strip() or "127.0.0.1"
-            self.cfg["bridge_port"] = int(self.GetInt32(ID_SET_BRIDGE_PORT))
-            self.cfg["bridge_export_dir"] = self.GetString(ID_SET_BRIDGE_DIR).strip() or config.default_bridge_dir()
-            self.cfg["bridge_scale_factor"] = float(self.GetFloat(ID_SET_BRIDGE_SCALE))
             config.save_config(self.cfg)
             self.saved = True
             self.Close()
@@ -2484,7 +2439,7 @@ class SettingsDialog(c4d.gui.GeDialog):
 
 
 class CinePalDialog(c4d.gui.GeDialog):
-    """Main dockable CinePal AI Assistant & C4D -> Blender Bridge panel."""
+    """Main dockable CinePal AI Assistant & Material Generator panel."""
 
     def __init__(self):
         super().__init__()
@@ -2566,40 +2521,15 @@ class CinePalDialog(c4d.gui.GeDialog):
                 style=wrap_style,
             )
 
-            # Send / Clear bar
-            if self.GroupBegin(ID_GRP_PROMPT_BTNS, c4d.BFH_SCALEFIT, cols=3, rows=0):
+            # Send / Mode / Clear bar
+            if self.GroupBegin(ID_GRP_PROMPT_BTNS, c4d.BFH_SCALEFIT, cols=4, rows=0):
                 self.AddButton(ID_BTN_SEND, c4d.BFH_SCALEFIT, name="Send (Ctrl+Enter)")
-                self.AddButton(ID_BTN_CLEAR, c4d.BFH_RIGHT, initw=85, name="Clear")
+                self.AddComboBox(ID_CMB_ROUTE_MODE, c4d.BFH_RIGHT, initw=76)
+                self.AddChild(ID_CMB_ROUTE_MODE, ROUTE_AUTO, "Auto")
+                self.AddChild(ID_CMB_ROUTE_MODE, ROUTE_CHAT, "Chat")
+                self.AddChild(ID_CMB_ROUTE_MODE, ROUTE_SCRIPT, "Script")
+                self.AddButton(ID_BTN_CLEAR, c4d.BFH_RIGHT, initw=72, name="Clear")
                 self.AddStaticText(ID_LBL_AI_STATUS, c4d.BFH_SCALEFIT, name="Ready")
-                self.GroupEnd()
-
-            self.AddSeparatorH(0, c4d.BFH_SCALEFIT)
-
-            # Bottom "Send to Blender" Bridge Bar
-            if self.GroupBegin(ID_GRP_BRIDGE, c4d.BFH_SCALEFIT, cols=1, rows=0, title="Send to Blender Bridge"):
-                self.GroupBorder(c4d.BORDER_GROUP_IN)
-                self.GroupBorderSpace(6, 6, 6, 6)
-
-                if self.GroupBegin(ID_GRP_BRIDGE_OPTS, c4d.BFH_SCALEFIT, cols=3, rows=0):
-                    self.AddComboBox(ID_CMB_SCOPE, c4d.BFH_SCALEFIT)
-                    self.AddChild(ID_CMB_SCOPE, SCOPE_SELECTED, "Selected Objects")
-                    self.AddChild(ID_CMB_SCOPE, SCOPE_SCENE, "Entire Scene")
-
-                    self.AddComboBox(ID_CMB_FORMAT, c4d.BFH_SCALEFIT)
-                    self.AddChild(ID_CMB_FORMAT, FMT_ABC, "Alembic (.abc) — MoGraph")
-                    self.AddChild(ID_CMB_FORMAT, FMT_USDC, "USD (.usdc)")
-
-                    self.AddComboBox(ID_CMB_RANGE, c4d.BFH_SCALEFIT)
-                    self.AddChild(ID_CMB_RANGE, RANGE_PREVIEW, "Preview Range")
-                    self.AddChild(ID_CMB_RANGE, RANGE_TIMELINE, "Full Timeline")
-                    self.AddChild(ID_CMB_RANGE, RANGE_CURRENT, "Current Frame")
-                    self.GroupEnd()
-
-                if self.GroupBegin(ID_GRP_BRIDGE_ACT, c4d.BFH_SCALEFIT, cols=3, rows=0):
-                    self.AddButton(ID_BTN_SEND_BLENDER, c4d.BFH_SCALEFIT, name="Send to Blender")
-                    self.AddButton(ID_BTN_PING_BLENDER, c4d.BFH_RIGHT, initw=65, name="Ping")
-                    self.AddStaticText(ID_LBL_BRIDGE_STATUS, c4d.BFH_SCALEFIT, name="Bridge ready")
-                    self.GroupEnd()
                 self.GroupEnd()
 
             self.GroupEnd()
@@ -2609,14 +2539,9 @@ class CinePalDialog(c4d.gui.GeDialog):
         self.SetBool(ID_CHK_SCENE_CTX, bool(self.cfg.get("attach_scene_context", True)))
         self.SetBool(ID_CHK_VIEWPORT, bool(self.cfg.get("attach_viewport", False)))
 
-        scope_val = SCOPE_SCENE if self.cfg.get("bridge_scope") == "scene" else SCOPE_SELECTED
-        fmt_val = FMT_USDC if self.cfg.get("bridge_format") == "usdc" else FMT_ABC
-        range_map = {"preview": RANGE_PREVIEW, "timeline": RANGE_TIMELINE, "current": RANGE_CURRENT}
-        range_val = range_map.get(self.cfg.get("bridge_range"), RANGE_PREVIEW)
-
-        self.SetInt32(ID_CMB_SCOPE, scope_val)
-        self.SetInt32(ID_CMB_FORMAT, fmt_val)
-        self.SetInt32(ID_CMB_RANGE, range_val)
+        cur_route = str(self.cfg.get("route_mode") or "auto").lower()
+        route_idx = _ROUTE_KEYS.index(cur_route) if cur_route in _ROUTE_KEYS else ROUTE_AUTO
+        self.SetInt32(ID_CMB_ROUTE_MODE, route_idx)
 
         self._refresh_header()
         self._refresh_meter_async()
@@ -2753,8 +2678,8 @@ class CinePalDialog(c4d.gui.GeDialog):
             turns = [{
                 "role": "assistant",
                 "text": (
-                    "Welcome to CinePal (Cinema 4D 2027 AI Assistant & Blender Bridge).\n"
-                    "Ask anything about C4D 2027 UI, MoGraph, Physical Renderer, or Blender equivalents.\n"
+                    "Welcome to CinePal (Cinema 4D 2024–2027 AI Assistant & Material Generator).\n"
+                    "Ask anything about C4D UI, MoGraph, Physical Renderer, or Python scripting.\n"
                     "Not sure where to start? Click Roll Ideas... for 3 MoGraph starter prompts."
                 ),
             }]
@@ -2781,14 +2706,8 @@ class CinePalDialog(c4d.gui.GeDialog):
     def _save_ui_prefs(self):
         self.cfg["attach_scene_context"] = bool(self.GetBool(ID_CHK_SCENE_CTX))
         self.cfg["attach_viewport"] = bool(self.GetBool(ID_CHK_VIEWPORT))
-        self.cfg["bridge_scope"] = "scene" if self.GetInt32(ID_CMB_SCOPE) == SCOPE_SCENE else "selected"
-        self.cfg["bridge_format"] = "usdc" if self.GetInt32(ID_CMB_FORMAT) == FMT_USDC else "abc"
-        r_idx = self.GetInt32(ID_CMB_RANGE)
-        self.cfg["bridge_range"] = {
-            RANGE_PREVIEW: "preview",
-            RANGE_TIMELINE: "timeline",
-            RANGE_CURRENT: "current",
-        }.get(r_idx, "preview")
+        r_idx = self.GetInt32(ID_CMB_ROUTE_MODE)
+        self.cfg["route_mode"] = _ROUTE_KEYS[r_idx] if 0 <= r_idx < len(_ROUTE_KEYS) else "auto"
         try:
             config.save_config(self.cfg)
         except Exception:
@@ -2838,16 +2757,25 @@ class CinePalDialog(c4d.gui.GeDialog):
             self.SetBool(ID_CHK_VIEWPORT, False)
             self._save_ui_prefs()
 
+        route_idx = self.GetInt32(ID_CMB_ROUTE_MODE)
+        allow_handoff = False
         if vp_data_url:
             task_key = "vision"
         elif force_task:
             task_key = force_task
-        elif _is_scripting_prompt(user_text):
+        elif route_idx == ROUTE_SCRIPT:
             task_key = "code"
+        elif route_idx == ROUTE_CHAT:
+            task_key = "chat"
         else:
             task_key = "chat"
+            allow_handoff = True
 
         provider, base_url, api_key, model, role_label = config.get_model_for_task(self.cfg, task_key)
+        code_prov, code_url, code_key, code_model, code_role = config.get_model_for_task(self.cfg, "code")
+        if allow_handoff and (not code_model or (code_prov, code_model) == (provider, model)):
+            allow_handoff = False
+
         if not api_client.is_cli_provider(provider) and provider != "OLLAMA" and not api_key:
             self.SetString(ID_LBL_AI_STATUS, f"Set an API key for {provider} in Settings.")
             return
@@ -2857,20 +2785,26 @@ class CinePalDialog(c4d.gui.GeDialog):
 
         resp_style = str(self.cfg.get("response_style") or "balanced").lower()
         sys_msg = prompts.build_system_message(scene_ctx, response_style=resp_style)
-        messages = [{"role": "system", "content": sys_msg}]
+        clean_messages = [{"role": "system", "content": sys_msg}]
         for turn in self.history[-10:]:
-            messages.append({"role": turn["role"], "content": turn["text"]})
+            clean_messages.append({"role": turn["role"], "content": turn["text"]})
 
         if vp_data_url:
-            messages.append({
+            user_msg = {
                 "role": "user",
                 "content": [
                     {"type": "text", "text": user_text},
                     {"type": "image_url", "image_url": {"url": vp_data_url}},
                 ],
-            })
+            }
         else:
-            messages.append({"role": "user", "content": user_text})
+            user_msg = {"role": "user", "content": user_text}
+        clean_messages.append(user_msg)
+
+        if allow_handoff:
+            first_messages = [{"role": "system", "content": sys_msg + _HANDOFF_SYSTEM_ADDON}] + clean_messages[1:]
+        else:
+            first_messages = clean_messages
 
         self.history.append({"role": "user", "text": user_text})
         self.SetString(ID_TXT_PROMPT, "")
@@ -2886,6 +2820,10 @@ class CinePalDialog(c4d.gui.GeDialog):
         def worker():
             try:
                 def on_chunk(cumulative_text):
+                    if allow_handoff:
+                        probe = str(cumulative_text or "").strip().lstrip("`").upper()
+                        if len(probe) <= len(_HANDOFF_TOKEN) and _HANDOFF_TOKEN.startswith(probe):
+                            return
                     self._ui_queue.put(("chunk", cumulative_text))
                     c4d.SpecialEventAdd(PLUGIN_ID)
 
@@ -2894,7 +2832,7 @@ class CinePalDialog(c4d.gui.GeDialog):
                     base_url=base_url,
                     api_key=api_key,
                     model=model,
-                    messages=messages,
+                    messages=first_messages,
                     use_web_docs=False,
                     on_chunk=on_chunk,
                     cancel_event=self._cancel_event,
@@ -2906,6 +2844,33 @@ class CinePalDialog(c4d.gui.GeDialog):
                 else:
                     ok = True
                     full_text = str(result or "")
+
+                if allow_handoff and ok and is_script_handoff(full_text) and not self._cancel_event.is_set():
+                    self._ui_queue.put(("handoff", (code_role, code_model)))
+                    c4d.SpecialEventAdd(PLUGIN_ID)
+
+                    def on_code_chunk(cumulative_text):
+                        self._ui_queue.put(("chunk", cumulative_text))
+                        c4d.SpecialEventAdd(PLUGIN_ID)
+
+                    res2 = api_client.chat_completion_stream(
+                        provider=code_prov,
+                        base_url=code_url,
+                        api_key=code_key,
+                        model=code_model,
+                        messages=clean_messages,
+                        use_web_docs=False,
+                        on_chunk=on_code_chunk,
+                        cancel_event=self._cancel_event,
+                        timeout=120,
+                    )
+                    if isinstance(res2, tuple):
+                        ok = bool(res2[0])
+                        full_text = str(res2[1] if len(res2) > 1 else "")
+                    else:
+                        ok = True
+                        full_text = str(res2 or "")
+
                 self._ui_queue.put(("done", (ok, full_text)))
             except Exception as exc:
                 self._ui_queue.put(("done", (False, str(exc))))
@@ -3026,31 +2991,6 @@ class CinePalDialog(c4d.gui.GeDialog):
             self._render_transcript(scroll_to_bottom=True)
 
     # ------------------------------------------------------------------
-    # Blender Bridge Flow
-    # ------------------------------------------------------------------
-    def _send_to_blender(self):
-        self._save_ui_prefs()
-        doc = c4d.documents.GetActiveDocument()
-        self.SetString(ID_LBL_BRIDGE_STATUS, "Exporting...")
-        _exp_ok, _sent_ok, status_text, _filepath = bridge_sender.export_and_send(
-            doc=doc,
-            export_dir=self.cfg.get("bridge_export_dir"),
-            fmt=self.cfg.get("bridge_format", "abc"),
-            scope=self.cfg.get("bridge_scope", "selected"),
-            range_mode=self.cfg.get("bridge_range", "preview"),
-            scale_factor=float(self.cfg.get("bridge_scale_factor", 0.01)),
-            host=self.cfg.get("bridge_host", "127.0.0.1"),
-            port=int(self.cfg.get("bridge_port", 19895)),
-        )
-        self.SetString(ID_LBL_BRIDGE_STATUS, status_text)
-
-    def _ping_blender(self):
-        host = self.cfg.get("bridge_host", "127.0.0.1")
-        port = int(self.cfg.get("bridge_port", 19895))
-        _ok, msg = bridge_sender.ping_blender(host=host, port=port)
-        self.SetString(ID_LBL_BRIDGE_STATUS, msg)
-
-    # ------------------------------------------------------------------
     # C4D Event Handlers (Main Thread)
     # ------------------------------------------------------------------
     def Command(self, cid, msg):
@@ -3122,16 +3062,8 @@ class CinePalDialog(c4d.gui.GeDialog):
             self._ask_ai_to_fix()
             return True
 
-        if cid in (ID_CHK_SCENE_CTX, ID_CHK_VIEWPORT, ID_CMB_SCOPE, ID_CMB_FORMAT, ID_CMB_RANGE):
+        if cid in (ID_CHK_SCENE_CTX, ID_CHK_VIEWPORT, ID_CMB_ROUTE_MODE):
             self._save_ui_prefs()
-            return True
-
-        if cid == ID_BTN_SEND_BLENDER:
-            self._send_to_blender()
-            return True
-
-        if cid == ID_BTN_PING_BLENDER:
-            self._ping_blender()
             return True
 
         return True
@@ -3167,6 +3099,12 @@ class CinePalDialog(c4d.gui.GeDialog):
 
                 if kind == "meter":
                     self._update_chat_quota_bars(payload)
+                elif kind == "handoff":
+                    role_lbl, mod_name = payload
+                    self._stream_buffer = ""
+                    self._active_turn_meta = f"{role_lbl} · {mod_name}"
+                    self.SetString(ID_LBL_AI_STATUS, f"Handing off [{role_lbl}: {mod_name}]...")
+                    updated = True
                 elif kind == "chunk":
                     self._stream_buffer = str(payload or "")
                     updated = True

@@ -1,7 +1,7 @@
-"""CinePal — AI Assistant & MoGraph-to-Blender Bridge for Cinema 4D 2027.
+"""CinePal — AI Assistant & Material Generator for Cinema 4D 2024–2027.
 
 Installation:
-  Add the `CinePal/src/cinepal_c4d` folder to Cinema 4D's Plugin Search Paths:
+  Add the `cinepal_c4d` folder to Cinema 4D's Plugin Search Paths:
   Edit -> Preferences -> Plugins -> Search Paths -> Add Folder...
   Restart Cinema 4D and open via Extensions -> CinePal.
 """
@@ -25,7 +25,6 @@ _SUBMODULES = (
     "modules.context_c4d",
     "modules.executor",
     "modules.materials_c4d",
-    "modules.bridge_sender",
     "modules.ui_dialog",
 )
 
@@ -105,7 +104,7 @@ def register_cinepal():
         str="CinePal",
         info=0,
         icon=None,
-        help=f"CinePal v{__version__} — AI Assistant & MoGraph-to-Blender Bridge",
+        help=f"CinePal v{__version__} — AI Assistant & Material Generator for Cinema 4D",
         dat=_CMD_INSTANCE,
     )
     if ok:
