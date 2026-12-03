@@ -10,6 +10,11 @@ CinePal is a free, open-source, zero-dependency plugin that brings a dockable **
 
 No external `pip` installs, no local GPU VRAM overhead, and no monthly plugin subscription — bring your own API key or reuse your existing **Antigravity (`agy`)**, **Claude Code (`claude`)**, or **OpenAI Codex (`codex`)** CLI subscription.
 
+<p align="center">
+  <img src="assets/cinepal-chat.png" alt="CinePal Chat UI" width="380" />
+  <img src="assets/cinepal-setting.png" alt="CinePal Settings UI" width="380" />
+</p>
+
 ---
 
 ## Features
