@@ -1102,7 +1102,7 @@ def chat_completion_stream(
             "id": "web",
             "max_results": 5,
             "search_prompt": (
-                "A web search was conducted to verify Blender details. "
+                "A web search was conducted to verify Cinema 4D details. "
                 "Incorporate accurate findings directly into your response. "
                 "Do NOT insert inline markdown links, URLs, or domain source citations into the response text."
             ),
@@ -1274,7 +1274,7 @@ def chat_completion_sync(
             "id": "web",
             "max_results": 5,
             "search_prompt": (
-                "A web search was conducted to verify Blender details. "
+                "A web search was conducted to verify Cinema 4D details. "
                 "Incorporate accurate findings directly into your response. "
                 "Do NOT insert inline markdown links, URLs, or domain source citations into the response text."
             ),

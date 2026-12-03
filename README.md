@@ -2,7 +2,7 @@
 
 ![CinePal Banner](assets/cinepal-banner.png)
 
-**AI Co-Pilot & Material Generator for Cinema 4D (2024–2027)** (`v1.0.0`)
+**AI Co-Pilot & Material Generator for Cinema 4D (2024–2027)** (`v1.0.1`)
 
 > **Support Development ($5+ on Gumroad):** CinePal is open-source (GPL-3.0). If it saves you time in Cinema 4D, please consider picking it up for **$5+ on [Gumroad](https://pkrisppy.gumroad.com/l/hwknwe)** — every purchase directly helps support ongoing maintenance and new free 3D tools.
 
@@ -59,7 +59,7 @@ No external `pip` installs, no local GPU VRAM overhead, and no monthly plugin su
 
 ## Installation
 
-1. Download `cinepal-c4d-v1.0.0.zip` from [Gumroad](https://pkrisppy.gumroad.com/l/hwknwe) or the [Releases](https://github.com/krisppy/CinePal/releases) page (or clone this repo) and extract the `cinepal_c4d` folder.
+1. Download `cinepal-c4d-v1.0.1.zip` from [Gumroad](https://pkrisppy.gumroad.com/l/hwknwe) or the [Releases](https://github.com/krisppy/CinePal/releases) page (or clone this repo) and extract the `cinepal_c4d` folder.
 2. Open **Cinema 4D (2024–2027)** and go to **Edit → Preferences → Plugins → Search Paths**.
 3. Click **Add Folder...** and select the `cinepal_c4d` folder, then restart Cinema 4D.
 4. Open **Extensions → CinePal**, dock the panel in your layout, click **Settings...**, and configure your provider/models.
