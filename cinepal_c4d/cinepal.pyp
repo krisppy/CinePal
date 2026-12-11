@@ -96,15 +96,33 @@ def PluginMessage(msg_id, data):
     return False
 
 
+def _load_plugin_icon():
+    """Load the plugin icon bitmap from res/icon.png or icon.png next to cinepal.pyp."""
+    for rel_path in (("res", "icon.png"), ("icon.png",)):
+        icon_path = os.path.join(_PLUGIN_DIR, *rel_path)
+        if not os.path.isfile(icon_path):
+            continue
+        try:
+            bmp = c4d.bitmaps.BaseBitmap()
+            result, _is_movie = bmp.InitWith(icon_path)
+            if result == c4d.IMAGERESULT_OK:
+                return bmp
+            print(f"[CinePal] Warning: failed to load icon '{icon_path}' (code {result})")
+        except Exception as exc:
+            print(f"[CinePal] Warning: error loading icon '{icon_path}': {exc}")
+    return None
+
+
 def register_cinepal():
     """Register the CinePal CommandData plugin with Cinema 4D."""
     global _CMD_INSTANCE
     _CMD_INSTANCE = CinePalCommand()
+    icon_bmp = _load_plugin_icon()
     ok = c4d.plugins.RegisterCommandPlugin(
         id=PLUGIN_ID,
         str="CinePal",
         info=0,
-        icon=None,
+        icon=icon_bmp,
         help=f"CinePal v{__version__} — AI Assistant & Material Generator for Cinema 4D",
         dat=_CMD_INSTANCE,
     )

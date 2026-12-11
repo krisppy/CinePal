@@ -171,14 +171,30 @@ def collect_scene_context(doc, max_objects=120):
         rd = doc.GetActiveRenderData()
         if rd is not None and c4d is not None:
             eng = rd[getattr(c4d, "RDATA_RENDERENGINE", 5300)]
-            if eng == getattr(c4d, "RDATA_RENDERENGINE_STANDARD", 0):
-                renderer_name = "Standard"
-            elif eng == getattr(c4d, "RDATA_RENDERENGINE_PHYSICAL", 1023342):
-                renderer_name = "Physical"
-            elif eng == getattr(c4d, "RDATA_RENDERENGINE_PREVIEWHARDWARE", 300001061):
-                renderer_name = "Viewport Renderer"
+            known_renderers = {
+                getattr(c4d, "RDATA_RENDERENGINE_STANDARD", 0): "Standard",
+                getattr(c4d, "RDATA_RENDERENGINE_PHYSICAL", 1023342): "Physical",
+                getattr(c4d, "RDATA_RENDERENGINE_PREVIEWHARDWARE", 300001061): "Viewport Renderer",
+                1036219: "Redshift",
+                1030480: "Chaos Corona",
+                1029525: "Octane Render",
+                1029988: "Arnold (C4DtoA)",
+                1053272: "V-Ray",
+                1019782: "V-Ray",
+            }
+            if eng in known_renderers:
+                renderer_name = known_renderers[eng]
             else:
-                renderer_name = f"Engine ID {eng}"
+                plug = None
+                plugins_mod = getattr(c4d, "plugins", None)
+                if plugins_mod is not None and hasattr(plugins_mod, "FindPlugin"):
+                    vp_type = getattr(c4d, "PLUGINTYPE_VIDEOPOST", None)
+                    if vp_type is not None:
+                        plug = plugins_mod.FindPlugin(eng, vp_type)
+                    if plug is None:
+                        plug = plugins_mod.FindPlugin(eng)
+                plug_name = plug.GetName().strip() if (plug is not None and hasattr(plug, "GetName")) else ""
+                renderer_name = plug_name or f"Engine ID {eng}"
     except Exception:
         pass
 

@@ -117,6 +117,8 @@ ID_SET_IMAGE_PICKER = 2039
 ID_SET_IMAGE_PROVIDER = 2040
 ID_SET_IMAGE_API_KEY = 2041
 ID_SET_IMAGE_FETCH_BTN = 2042
+ID_SET_MODEL_FILTER = 2043
+ID_SET_MODEL_FILTER_CLR = 2044
 
 ID_SET_SAVE = 2050
 ID_SET_CANCEL = 2051
@@ -1903,6 +1905,9 @@ class SettingsDialog(c4d.gui.GeDialog):
         self.saved = False
         self._provider_keys = [p[0] for p in config.PROVIDERS]
         self._image_provider_keys = [p[0] for p in config.IMAGE_PROVIDERS]
+        self._all_chat_models = []
+        self._all_vision_models = []
+        self._all_image_models = []
         self._fetched_chat_models = []
         self._fetched_vision_models = []
         self._fetched_image_models = []
@@ -1950,6 +1955,12 @@ class SettingsDialog(c4d.gui.GeDialog):
                 self.AddUserArea(ID_SET_AGY_3P_BAR, c4d.BFH_SCALEFIT, initw=340, inith=20)
                 self.AttachUserArea(self._tp_bar, ID_SET_AGY_3P_BAR)
 
+                self.AddStaticText(0, c4d.BFH_LEFT, name="Filter Models:")
+                if self.GroupBegin(2029, c4d.BFH_SCALEFIT, cols=2, rows=0):
+                    self.AddEditText(ID_SET_MODEL_FILTER, c4d.BFH_SCALEFIT)
+                    self.AddButton(ID_SET_MODEL_FILTER_CLR, c4d.BFH_RIGHT, initw=56, name="Clear")
+                    self.GroupEnd()
+
                 self.AddStaticText(0, c4d.BFH_LEFT, name="Chat Model:")
                 if self.GroupBegin(ID_SET_MODEL_CHAT_GRP, c4d.BFH_SCALEFIT, cols=2, rows=0):
                     self.AddEditText(ID_SET_MODEL, c4d.BFH_SCALEFIT, initw=185)
@@ -1968,27 +1979,8 @@ class SettingsDialog(c4d.gui.GeDialog):
                     self.AddComboBox(ID_SET_CODE_PICKER, c4d.BFH_SCALEFIT, initw=165)
                     self.GroupEnd()
 
-                self.AddStaticText(0, c4d.BFH_LEFT, name="Response Style:")
-                self.AddComboBox(ID_SET_RESPONSE_STYLE, c4d.BFH_SCALEFIT)
-                for idx, key in enumerate(STYLE_KEYS):
-                    self.AddChild(ID_SET_RESPONSE_STYLE, idx, STYLE_LABELS[key])
-
-                self.AddStaticText(0, c4d.BFH_LEFT, name="Chat Font Size:")
-                self.AddComboBox(ID_SET_FONT_SIZE, c4d.BFH_SCALEFIT)
-                for idx, (_pt, lbl) in enumerate(FONT_SIZE_CHOICES):
-                    self.AddChild(ID_SET_FONT_SIZE, idx, lbl)
-
-                self.AddStaticText(0, c4d.BFH_LEFT, name="Custom Instructions:")
-                self.AddEditText(ID_SET_CUSTOM_INSTRUCTIONS, c4d.BFH_SCALEFIT)
-
-                self.AddStaticText(0, c4d.BFH_LEFT, name="Chat Persona Tag:")
-                self.AddEditText(ID_SET_PERSONA_TAG, c4d.BFH_SCALEFIT)
-
                 self.AddStaticText(0, c4d.BFH_LEFT, name="")
                 self.AddButton(ID_SET_TEST_BTN, c4d.BFH_LEFT, name="Test Connection & Fetch Models")
-
-                self.AddStaticText(0, c4d.BFH_LEFT, name="Status:")
-                self.AddStaticText(ID_SET_TEST_STATUS, c4d.BFH_SCALEFIT, name="Ready")
                 self.GroupEnd()
 
             if self.GroupBegin(2018, c4d.BFH_SCALEFIT, cols=2, rows=0, title="Image Generator (AI Materials)"):
@@ -2009,6 +2001,33 @@ class SettingsDialog(c4d.gui.GeDialog):
                     self.AddComboBox(ID_SET_IMAGE_PICKER, c4d.BFH_SCALEFIT, initw=140)
                     self.AddButton(ID_SET_IMAGE_FETCH_BTN, c4d.BFH_RIGHT, initw=58, name="Fetch")
                     self.GroupEnd()
+                self.GroupEnd()
+
+            if self.GroupBegin(2019, c4d.BFH_SCALEFIT, cols=2, rows=0):
+                self.GroupBorderSpace(4, 2, 4, 2)
+                self.AddStaticText(0, c4d.BFH_LEFT, name="Status:")
+                self.AddStaticText(ID_SET_TEST_STATUS, c4d.BFH_SCALEFIT, name="Ready")
+                self.GroupEnd()
+
+            if self.GroupBegin(2020, c4d.BFH_SCALEFIT, cols=2, rows=0, title="Chat & Behavior"):
+                self.GroupBorder(c4d.BORDER_GROUP_IN)
+                self.GroupBorderSpace(8, 8, 8, 8)
+
+                self.AddStaticText(0, c4d.BFH_LEFT, name="Response Style:")
+                self.AddComboBox(ID_SET_RESPONSE_STYLE, c4d.BFH_SCALEFIT)
+                for idx, key in enumerate(STYLE_KEYS):
+                    self.AddChild(ID_SET_RESPONSE_STYLE, idx, STYLE_LABELS[key])
+
+                self.AddStaticText(0, c4d.BFH_LEFT, name="Chat Font Size:")
+                self.AddComboBox(ID_SET_FONT_SIZE, c4d.BFH_SCALEFIT)
+                for idx, (_pt, lbl) in enumerate(FONT_SIZE_CHOICES):
+                    self.AddChild(ID_SET_FONT_SIZE, idx, lbl)
+
+                self.AddStaticText(0, c4d.BFH_LEFT, name="Custom Instructions:")
+                self.AddEditText(ID_SET_CUSTOM_INSTRUCTIONS, c4d.BFH_SCALEFIT)
+
+                self.AddStaticText(0, c4d.BFH_LEFT, name="Chat Persona Tag:")
+                self.AddEditText(ID_SET_PERSONA_TAG, c4d.BFH_SCALEFIT)
                 self.GroupEnd()
 
             if self.GroupBegin(2049, c4d.BFH_RIGHT, cols=2, rows=0):
@@ -2083,6 +2102,24 @@ class SettingsDialog(c4d.gui.GeDialog):
             return self._real_image_api_key
         return typed
 
+    def _mask_main_api_key_field(self):
+        typed = self.GetString(ID_SET_API_KEY).strip()
+        if typed and typed != self._masked_display and not _is_masked_placeholder(typed):
+            self._real_api_key = typed
+            self._masked_display = _mask_api_key(typed)
+            self.SetString(ID_SET_API_KEY, self._masked_display)
+
+    def _mask_image_api_key_field(self):
+        eff_prov = self._effective_image_provider_key()
+        if eff_prov == self._active_provider_key():
+            self._mask_main_api_key_field()
+            return
+        typed = self.GetString(ID_SET_IMAGE_API_KEY).strip()
+        if typed and not typed.startswith("(") and typed != self._masked_image_display and not _is_masked_placeholder(typed):
+            self._real_image_api_key = typed
+            self._masked_image_display = _mask_api_key(typed)
+            self.SetString(ID_SET_IMAGE_API_KEY, self._masked_image_display)
+
     def _stash_current_provider_fields(self, prov_key):
         providers = self.cfg.setdefault("providers", {})
         entry = providers.setdefault(prov_key, {})
@@ -2151,11 +2188,38 @@ class SettingsDialog(c4d.gui.GeDialog):
             img_list = ["codex-image-generator"]
         else:
             img_list = []
-        self._fetched_image_models = img_list
-        self._populate_role_picker(ID_SET_IMAGE_PICKER, self._fetched_image_models, img_model, allow_same_as_chat=False)
+        self._all_image_models = img_list
+        query = self.GetString(ID_SET_MODEL_FILTER).strip()
+        self._fetched_image_models = self._filter_models(self._all_image_models, query)
+        empty_lbl = f"(No match for '{query}')" if (query and self._all_image_models) else "(Click Test & Fetch)"
+        self._populate_role_picker(
+            ID_SET_IMAGE_PICKER,
+            self._fetched_image_models,
+            img_model,
+            allow_same_as_chat=False,
+            empty_label=empty_lbl,
+        )
         self._last_img_eff_prov = eff_prov
 
-    def _populate_role_picker(self, combo_id, models, current_model="", allow_same_as_chat=False):
+    @staticmethod
+    def _filter_models(models, query):
+        items = list(models or [])
+        q = (query or "").strip().lower()
+        if not q:
+            return items
+        tokens = [tok for tok in q.split() if tok]
+        if not tokens:
+            return items
+        return [m for m in items if all(tok in m.lower() for tok in tokens)]
+
+    def _populate_role_picker(
+        self,
+        combo_id,
+        models,
+        current_model="",
+        allow_same_as_chat=False,
+        empty_label="(Click Test & Fetch)",
+    ):
         self.FreeChildren(combo_id)
         items = list(models or [])
         if allow_same_as_chat:
@@ -2168,7 +2232,7 @@ class SettingsDialog(c4d.gui.GeDialog):
             self.SetInt32(combo_id, sel_idx)
             return
         if not items:
-            self.AddChild(combo_id, 0, "(Click Test & Fetch)")
+            self.AddChild(combo_id, 0, empty_label)
             self.SetInt32(combo_id, 0)
             return
         sel_idx = 0
@@ -2177,6 +2241,74 @@ class SettingsDialog(c4d.gui.GeDialog):
             if mid == current_model:
                 sel_idx = idx
         self.SetInt32(combo_id, sel_idx)
+
+    def _apply_model_filter(
+        self,
+        cur_chat=None,
+        cur_vision=None,
+        cur_code=None,
+        cur_image=None,
+        update_status=False,
+    ):
+        query = self.GetString(ID_SET_MODEL_FILTER).strip()
+        if cur_chat is None:
+            cur_chat = self.GetString(ID_SET_MODEL).strip()
+        if cur_vision is None:
+            cur_vision = self.GetString(ID_SET_VISION_MODEL).strip()
+        if cur_code is None:
+            cur_code = self.GetString(ID_SET_CODE_MODEL).strip()
+        if cur_image is None:
+            cur_image = self.GetString(ID_SET_IMAGE_MODEL).strip()
+
+        self._fetched_chat_models = self._filter_models(self._all_chat_models, query)
+        self._fetched_vision_models = self._filter_models(self._all_vision_models, query)
+        self._fetched_image_models = self._filter_models(self._all_image_models, query)
+
+        chat_empty = f"(No match for '{query}')" if (query and self._all_chat_models) else "(Click Test & Fetch)"
+        img_empty = f"(No match for '{query}')" if (query and self._all_image_models) else "(Click Test & Fetch)"
+
+        self._populate_role_picker(
+            ID_SET_MODEL_PICKER,
+            self._fetched_chat_models,
+            cur_chat,
+            allow_same_as_chat=False,
+            empty_label=chat_empty,
+        )
+        self._populate_role_picker(
+            ID_SET_VISION_PICKER,
+            self._fetched_vision_models,
+            cur_vision,
+            allow_same_as_chat=True,
+        )
+        self._populate_role_picker(
+            ID_SET_CODE_PICKER,
+            self._fetched_chat_models,
+            cur_code,
+            allow_same_as_chat=True,
+        )
+        self._populate_role_picker(
+            ID_SET_IMAGE_PICKER,
+            self._fetched_image_models,
+            cur_image,
+            allow_same_as_chat=False,
+            empty_label=img_empty,
+        )
+
+        if update_status and (self._all_chat_models or self._all_image_models):
+            if query:
+                self.SetString(
+                    ID_SET_TEST_STATUS,
+                    f"Filter '{query}': {len(self._fetched_chat_models)}/{len(self._all_chat_models)} chat, "
+                    f"{len(self._fetched_vision_models)}/{len(self._all_vision_models)} vision, "
+                    f"{len(self._fetched_image_models)}/{len(self._all_image_models)} image",
+                )
+            else:
+                self.SetString(
+                    ID_SET_TEST_STATUS,
+                    f"Showing all {len(self._all_chat_models)} chat, "
+                    f"{len(self._all_vision_models)} vision, "
+                    f"{len(self._all_image_models)} image models",
+                )
 
     def _populate_all_model_pickers(
         self,
@@ -2188,14 +2320,17 @@ class SettingsDialog(c4d.gui.GeDialog):
         image_models=None,
         cur_image="",
     ):
-        self._fetched_chat_models = list(chat_models or [])
-        self._fetched_vision_models = list(vision_models or chat_models or [])
-        self._populate_role_picker(ID_SET_MODEL_PICKER, self._fetched_chat_models, cur_chat, allow_same_as_chat=False)
-        self._populate_role_picker(ID_SET_VISION_PICKER, self._fetched_vision_models, cur_vision, allow_same_as_chat=True)
-        self._populate_role_picker(ID_SET_CODE_PICKER, self._fetched_chat_models, cur_code, allow_same_as_chat=True)
+        self._all_chat_models = list(chat_models or [])
+        self._all_vision_models = list(vision_models or chat_models or [])
         if image_models is not None:
-            self._fetched_image_models = list(image_models)
-            self._populate_role_picker(ID_SET_IMAGE_PICKER, self._fetched_image_models, cur_image, allow_same_as_chat=False)
+            self._all_image_models = list(image_models)
+        self._apply_model_filter(
+            cur_chat=cur_chat,
+            cur_vision=cur_vision,
+            cur_code=cur_code,
+            cur_image=cur_image,
+            update_status=False,
+        )
 
     def _refresh_quota_or_credits(self):
         prov_key = self._active_provider_key()
@@ -2203,6 +2338,7 @@ class SettingsDialog(c4d.gui.GeDialog):
             self._gem_bar.clear_values("Antigravity only")
             self._tp_bar.clear_values("Antigravity only")
             base_url = self.GetString(ID_SET_BASE_URL).strip() or config.PROVIDER_DEFAULTS["OPENROUTER"]["base_url"]
+            self._mask_main_api_key_field()
             api_key = self._resolved_api_key()
             if not api_key:
                 self.SetString(ID_SET_CREDITS_LBL, "Enter API key first")
@@ -2320,6 +2456,7 @@ class SettingsDialog(c4d.gui.GeDialog):
             self._gem_bar.clear_values("—")
             self._tp_bar.clear_values("—")
 
+        self.SetString(ID_SET_MODEL_FILTER, "")
         if is_cli:
             cli_models = api_client.CLI_MODELS_CATALOG.get(prov_key, [])
             self._populate_all_model_pickers(
@@ -2343,6 +2480,7 @@ class SettingsDialog(c4d.gui.GeDialog):
             base_url = self.GetString(ID_SET_BASE_URL).strip() or defaults["base_url"]
         else:
             base_url = str(entry.get("base_url") or defaults["base_url"])
+        self._mask_image_api_key_field()
         api_key = self._resolved_image_api_key()
         self.SetString(ID_SET_TEST_STATUS, f"Fetching image models for {eff_prov}...")
         ok, status_msg, models_dict = api_client.test_connection(
@@ -2355,12 +2493,33 @@ class SettingsDialog(c4d.gui.GeDialog):
         image_models = (models_dict or {}).get("image") or []
         if ok and image_models:
             cur_img = self.GetString(ID_SET_IMAGE_MODEL).strip()
-            self._fetched_image_models = list(image_models[:80])
-            self._populate_role_picker(ID_SET_IMAGE_PICKER, self._fetched_image_models, cur_img, allow_same_as_chat=False)
+            self._all_image_models = list(image_models)
+            query = self.GetString(ID_SET_MODEL_FILTER).strip()
+            self._fetched_image_models = self._filter_models(self._all_image_models, query)
+            empty_lbl = f"(No match for '{query}')" if (query and self._all_image_models) else "(Click Test & Fetch)"
+            self._populate_role_picker(
+                ID_SET_IMAGE_PICKER,
+                self._fetched_image_models,
+                cur_img,
+                allow_same_as_chat=False,
+                empty_label=empty_lbl,
+            )
             if not cur_img:
                 self.SetString(ID_SET_IMAGE_MODEL, image_models[0])
 
     def Command(self, cid, msg):
+        if cid == ID_SET_API_KEY:
+            lost_focus = getattr(c4d, "BFM_ACTION_LOSTFOCUS", None)
+            if lost_focus is not None and msg.GetBool(lost_focus):
+                self._mask_main_api_key_field()
+            return True
+
+        if cid == ID_SET_IMAGE_API_KEY:
+            lost_focus = getattr(c4d, "BFM_ACTION_LOSTFOCUS", None)
+            if lost_focus is not None and msg.GetBool(lost_focus):
+                self._mask_image_api_key_field()
+            return True
+
         if cid == ID_SET_PROVIDER:
             if hasattr(self, "_last_prov_key"):
                 self._stash_current_provider_fields(self._last_prov_key)
@@ -2383,6 +2542,15 @@ class SettingsDialog(c4d.gui.GeDialog):
 
         if cid == ID_SET_CREDITS_BTN:
             self._refresh_quota_or_credits()
+            return True
+
+        if cid == ID_SET_MODEL_FILTER:
+            self._apply_model_filter(update_status=True)
+            return True
+
+        if cid == ID_SET_MODEL_FILTER_CLR:
+            self.SetString(ID_SET_MODEL_FILTER, "")
+            self._apply_model_filter(update_status=True)
             return True
 
         if cid == ID_SET_MODEL_PICKER:
@@ -2416,6 +2584,7 @@ class SettingsDialog(c4d.gui.GeDialog):
         if cid == ID_SET_TEST_BTN:
             prov_key = self._active_provider_key()
             base_url = self.GetString(ID_SET_BASE_URL).strip()
+            self._mask_main_api_key_field()
             api_key = self._resolved_api_key()
             self.SetString(ID_SET_TEST_STATUS, "Testing connection...")
             ok, status_msg, models_dict = api_client.test_connection(
@@ -2434,12 +2603,12 @@ class SettingsDialog(c4d.gui.GeDialog):
                 cur_code = self.GetString(ID_SET_CODE_MODEL).strip()
                 cur_img = self.GetString(ID_SET_IMAGE_MODEL).strip()
                 self._populate_all_model_pickers(
-                    chat_models[:80],
-                    vision_models[:80],
+                    chat_models,
+                    vision_models,
                     cur_chat,
                     cur_vis,
                     cur_code,
-                    image_models=(image_models[:80] if self._effective_image_provider_key() == prov_key else self._fetched_image_models),
+                    image_models=(image_models if self._effective_image_provider_key() == prov_key else self._all_image_models),
                     cur_image=cur_img,
                 )
                 if not cur_chat and chat_models:
@@ -3088,7 +3257,7 @@ class CinePalDialog(c4d.gui.GeDialog):
                 "role": "assistant",
                 "text": (
                     "Welcome to CinePal (Cinema 4D 2024–2027 AI Assistant & Material Generator).\n"
-                    "Ask anything about C4D UI, MoGraph, Physical Renderer, or Python scripting.\n"
+                    "Ask anything about C4D UI, MoGraph, renderers (Redshift, Corona, Octane, Arnold, Physical), or Python scripting.\n"
                     "Not sure where to start? Click Roll Ideas... for 3 MoGraph starter prompts."
                 ),
             }]
